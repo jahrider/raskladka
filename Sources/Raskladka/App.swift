@@ -20,6 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum RaskladkaApp {
     @MainActor
     static func main() {
+        if CommandLine.arguments.contains("--self-test") {
+            exit(SelfTest.run())
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

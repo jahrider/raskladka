@@ -33,10 +33,17 @@ swift scripts/make-icon.swift build/AppIcon.iconset
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 
 echo "▸ Подпись"
+signed=0
 if [ -n "${SIGN_IDENTITY:-}" ]; then
-  codesign --force --sign "$SIGN_IDENTITY" ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} \
-    --identifier "$BUNDLE_ID" --timestamp=none "$APP"
-else
+  if codesign --force --sign "$SIGN_IDENTITY" ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} \
+    --identifier "$BUNDLE_ID" --timestamp=none "$APP"; then
+    signed=1
+  else
+    # сборка не должна падать из-за сертификата: выпускаем с ad-hoc и предупреждаем
+    echo "::warning::Не удалось подписать сертификатом $SIGN_IDENTITY — подписываю ad-hoc"
+  fi
+fi
+if [ "$signed" = 0 ]; then
   codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 fi
 codesign --verify --strict --verbose=2 "$APP"

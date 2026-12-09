@@ -32,6 +32,7 @@ jobs:
 
       - name: Сертификат подписи (чтобы разрешения сохранялись между обновлениями)
         if: env.HAS_SIGNING == 'true'
+        continue-on-error: true # без сертификата соберём с ad-hoc подписью
         env:
           SIGNING_P12: ${{ secrets.SIGNING_P12 }}
           SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
@@ -39,6 +40,24 @@ jobs:
 
       - name: Сборка приложения
         run: scripts/build-app.sh
+
+      - name: Самопроверка собранного приложения
+        run: build/Raskladka.app/Contents/MacOS/Raskladka --self-test
+
+      - name: Пробный запуск (не падает при старте)
+        continue-on-error: true # на машине сборки может не быть строки меню
+        run: |
+          build/Raskladka.app/Contents/MacOS/Raskladka &
+          PID=$!
+          sleep 8
+          if kill -0 "$PID" 2>/dev/null; then
+            echo "Работает 8 секунд — ок"
+            kill "$PID"
+          else
+            wait "$PID" || echo "Код выхода: $?"
+            echo "::warning::Приложение завершилось при запуске"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

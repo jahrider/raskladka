@@ -119,26 +119,31 @@ final class InputSources {
 
     private func makeSource(_ src: TISInputSource, lang: Lang) -> Source? {
         guard let id = string(src, kTISPropertyInputSourceID),
-              let p = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+              let table = Self.layoutTable(of: src, id: id, lang: lang) else { return nil }
+        let name = string(src, kTISPropertyLocalizedName) ?? id
+        return Source(ref: src, id: id, name: name, lang: lang, table: table)
+    }
+
+    /// Таблица «клавиша → символ» раскладки, как её печатает система на этой клавиатуре.
+    static func layoutTable(of src: TISInputSource, id: String, lang: Lang) -> LayoutTable? {
+        guard let p = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return nil }
         let data = Unmanaged<CFData>.fromOpaque(p).takeUnretainedValue()
         guard let bytes = CFDataGetBytePtr(data) else { return nil }
         let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
         var plain: [UInt16: Character] = [:]
         var shifted: [UInt16: Character] = [:]
-        for code in Self.printableKeyCodes {
+        for code in printableKeyCodes {
             if let c = translate(layout, code, shift: false) { plain[code] = c }
             if let c = translate(layout, code, shift: true) { shifted[code] = c }
         }
-        let name = string(src, kTISPropertyLocalizedName) ?? id
-        return Source(ref: src, id: id, name: name, lang: lang,
-                      table: LayoutTable(id: id, lang: lang, plain: plain, shifted: shifted))
+        return LayoutTable(id: id, lang: lang, plain: plain, shifted: shifted)
     }
 
     /// Печатные клавиши основного блока: буквы, цифры, знаки, пробел
     /// (без Return = 36 и Tab = 48).
     static let printableKeyCodes: [UInt16] = (0...50).map(UInt16.init).filter { $0 != 36 && $0 != 48 }
 
-    private func translate(_ layout: UnsafePointer<UCKeyboardLayout>, _ code: UInt16, shift: Bool) -> Character? {
+    private static func translate(_ layout: UnsafePointer<UCKeyboardLayout>, _ code: UInt16, shift: Bool) -> Character? {
         let mods = shift ? UInt32((shiftKey >> 8) & 0xFF) : 0
         let kbd = UInt32(LMGetKbdType())
         var chars = [UniChar](repeating: 0, count: 4)
