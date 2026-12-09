@@ -132,9 +132,18 @@ final class InputSources {
         let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
         var plain: [UInt16: Character] = [:]
         var shifted: [UInt16: Character] = [:]
+        // «Русская — ПК» на ⇧` печатает латинскую «Ë» (U+00CB) — в русском слове нужна кириллическая «Ё»
+        func fix(_ c: Character) -> Character {
+            guard lang == .ru else { return c }
+            switch c {
+            case "\u{00CB}": return "Ё"
+            case "\u{00EB}": return "ё"
+            default: return c
+            }
+        }
         for code in printableKeyCodes {
-            if let c = translate(layout, code, shift: false) { plain[code] = c }
-            if let c = translate(layout, code, shift: true) { shifted[code] = c }
+            if let c = translate(layout, code, shift: false) { plain[code] = fix(c) }
+            if let c = translate(layout, code, shift: true) { shifted[code] = fix(c) }
         }
         return LayoutTable(id: id, lang: lang, plain: plain, shifted: shifted)
     }
