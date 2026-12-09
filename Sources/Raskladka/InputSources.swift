@@ -149,7 +149,7 @@ final class InputSources {
         if status == noErr, len == 0, dead != 0 { return nil }
         dead = 0
         status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), mods, kbd,
-                                OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, 4, &len, &chars)
+                                OptionBits(1) /* kUCKeyTranslateNoDeadKeysMask */, &dead, 4, &len, &chars)
         guard status == noErr, len > 0 else { return nil }
         let s = String(utf16CodeUnits: chars, count: len)
         guard s.count == 1, let c = s.first, let scalar = c.unicodeScalars.first, scalar.value >= 0x20, scalar.value != 0x7F else {

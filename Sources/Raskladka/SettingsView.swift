@@ -143,7 +143,7 @@ private struct GeneralTab: View {
                     }
                 HStack {
                     Image(systemName: trusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(trusted ? .green : .orange)
+                        .foregroundStyle(trusted ? Color.green : Color.orange)
                     Text(trusted ? "Доступ «Универсальный доступ» выдан" : "Нет доступа «Универсальный доступ»")
                     Spacer()
                     if !trusted {

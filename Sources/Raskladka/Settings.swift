@@ -27,6 +27,7 @@ final class SettingsStore: ObservableObject {
     @Published var excludedApps: [String] { didSet { save("excludedApps", excludedApps) } }
 
     init() {
+        let d = UserDefaults.standard
         d.register(defaults: [
             "autocorrect": true,
             "earlyCorrection": true,
