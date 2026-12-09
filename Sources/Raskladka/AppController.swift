@@ -1,0 +1,387 @@
+import AppKit
+import Carbon
+import RaskladkaCore
+
+/// Связывает всё вместе: перехват клавиатуры → движок → печать исправлений.
+final class AppController {
+    let settings = SettingsStore()
+    let sources: InputSources
+    let poster = EventPoster()
+    let monitor = KeyboardMonitor()
+    let gestures = ModifierTapDetector()
+    let learning: LearningStore
+    let engine: TypingEngine
+    lazy var selection = SelectionService(poster: poster)
+    lazy var learningModel = LearningModel(store: learning)
+
+    private(set) var detector: Detector?
+    private(set) var frontmostBundleID: String?
+    private(set) var frontmostName: String?
+    private(set) var recentLearned: [String] = []
+    private var statusMenu: StatusMenu?
+    private var settingsWindow: SettingsWindowController?
+    private var permissionTimer: Timer?
+    private var pendingSwitch: DispatchWorkItem?
+
+    enum SelectionOp {
+        case layout, invertCase, translit
+
+        /// ⌃⌥R — раскладка, ⌃⌥C — регистр, ⌃⌥T — транслит.
+        init?(keyCode: UInt16) {
+            switch keyCode {
+            case 15: self = .layout
+            case 8: self = .invertCase
+            case 17: self = .translit
+            default: return nil
+            }
+        }
+    }
+
+    init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Raskladka", isDirectory: true)
+        let sources = InputSources()
+        let learning = LearningStore(url: support.appendingPathComponent("learning.json"))
+        let engine = TypingEngine(tables: sources.tables)
+        engine.learning = learning
+        self.sources = sources
+        self.learning = learning
+        self.engine = engine
+    }
+
+    var hasPermission: Bool { Permissions.isTrusted }
+    var isMonitoring: Bool { monitor.isRunning }
+    var layoutsReady: Bool { sources.isComplete }
+    var dictionariesReady: Bool { detector != nil }
+
+    func start() {
+        statusMenu = StatusMenu(controller: self)
+        settings.onChange = { [weak self] in self?.applySettings() }
+        engine.onLearn = { [weak self] event in self?.learned(event) }
+        sources.onTablesChanged = { [weak self] in
+            guard let self else { return }
+            self.engine.tables = self.sources.tables
+            self.statusMenu?.update()
+        }
+        monitor.handler = { [weak self] type, event in self?.handle(type, event) ?? true }
+
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.frontmostChanged(app)
+        }
+        frontmostChanged(NSWorkspace.shared.frontmostApplication)
+
+        loadDictionaries()
+        ensurePermission()
+        applySettings()
+    }
+
+    // MARK: - Запуск
+
+    private func ensurePermission() {
+        if Permissions.isTrusted, startMonitor() { return }
+        Permissions.prompt()
+        permissionTimer?.invalidate()
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            if Permissions.isTrusted, self.startMonitor() {
+                timer.invalidate()
+                self.permissionTimer = nil
+            }
+            self.statusMenu?.update()
+        }
+    }
+
+    @discardableResult
+    private func startMonitor() -> Bool {
+        if monitor.start() {
+            statusMenu?.update()
+            return true
+        }
+        // на некоторых системах для чтения клавиатуры нужен ещё «Мониторинг ввода»
+        if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
+        return false
+    }
+
+    func requestPermissionAgain() {
+        Permissions.prompt()
+        Permissions.openAccessibilitySettings()
+        ensurePermission()
+    }
+
+    private func loadDictionaries() {
+        guard let dir = Self.dictionaryDirectory() else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ru = try? LanguageModel.load(lang: .ru, url: dir.appendingPathComponent("ru.tsv"))
+            let en = try? LanguageModel.load(lang: .en, url: dir.appendingPathComponent("en.tsv"))
+            DispatchQueue.main.async {
+                guard let self, let ru, let en else { return }
+                let det = Detector(ru: ru, en: en)
+                det.learning = self.learning
+                self.detector = det
+                self.applySettings()
+            }
+        }
+    }
+
+    static func dictionaryDirectory() -> URL? {
+        let fm = FileManager.default
+        if let r = Bundle.main.resourceURL?.appendingPathComponent("Dictionaries"), fm.fileExists(atPath: r.path) {
+            return r
+        }
+        // запуск из исходников (swift run): ищем Resources/Dictionaries выше по дереву
+        var url = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent()
+        for _ in 0..<8 {
+            let c = url.appendingPathComponent("Resources/Dictionaries")
+            if fm.fileExists(atPath: c.path) { return c }
+            url = url.deletingLastPathComponent()
+        }
+        return nil
+    }
+
+    func applySettings() {
+        engine.detector = detector
+        detector?.config.earlyEnabled = settings.earlyCorrection
+        detector?.config.singleLetters = settings.singleLetters
+        learning.threshold = settings.learningThreshold
+        engine.autocorrect = settings.autocorrect && !settings.isExcluded(frontmostBundleID)
+        statusMenu?.update()
+    }
+
+    private func frontmostChanged(_ app: NSRunningApplication?) {
+        guard let app, app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+        frontmostBundleID = app.bundleIdentifier
+        frontmostName = app.localizedName
+        engine.reset(clean: true)
+        gestures.interrupt()
+        applySettings()
+    }
+
+    private func learned(_ event: LearnEvent) {
+        let text: String
+        switch event {
+        case .never(let w, _): text = "«\(w)» — больше не исправлять"
+        case .always(let w, _): text = "«\(w)» — всегда исправлять"
+        }
+        recentLearned.insert(text, at: 0)
+        if recentLearned.count > 5 { recentLearned.removeLast() }
+        statusMenu?.update()
+    }
+
+    // MARK: - События клавиатуры
+
+    /// true — пропустить событие, false — проглотить.
+    private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        if EventPoster.isSynthetic(event) { return true }
+        switch type {
+        case .keyDown:
+            return keyDown(event)
+        case .flagsChanged:
+            flagsChanged(event)
+            return true
+        default: // клик мышью: курсор мог уйти куда угодно
+            gestures.interrupt()
+            cancelPendingSwitch()
+            engine.reset(clean: true)
+            return true
+        }
+    }
+
+    private func keyDown(_ e: CGEvent) -> Bool {
+        gestures.interrupt()
+        cancelPendingSwitch()
+        let code = UInt16(e.getIntegerValueField(.keyboardEventKeycode))
+        let flags = e.flags
+        let cmd = flags.contains(.maskCommand), ctrl = flags.contains(.maskControl), opt = flags.contains(.maskAlternate)
+
+        if settings.selectionHotkeys, ctrl, opt, !cmd, let op = SelectionOp(keyCode: code) {
+            if e.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                DispatchQueue.main.async { [weak self] in self?.runSelectionOp(op) }
+            }
+            return false
+        }
+        if cmd || ctrl || opt {
+            engine.reset(clean: false)
+            return true
+        }
+        switch code {
+        case 51: // Backspace
+            engine.backspace()
+            return true
+        case 36, 76, 48: // Return, Enter на цифровом блоке, Tab
+            if let r = engine.lineBreak(KeyStroke(code)) { return perform(r, trigger: e) }
+            return true
+        case 0...50:
+            break
+        default: // стрелки, Home/End, Esc, F-клавиши, цифровой блок
+            engine.reset(clean: false)
+            return true
+        }
+        guard let lang = sources.currentLang() else {
+            engine.reset(clean: false)
+            return true
+        }
+        let stroke = KeyStroke(code, shift: flags.contains(.maskShift), caps: flags.contains(.maskAlphaShift))
+        if let r = engine.type(stroke, layout: lang) { return perform(r, trigger: e) }
+        return true
+    }
+
+    /// Левый/правый модификатор — по «device»-битам флагов.
+    private static let deviceBits: [UInt16: UInt64] = [
+        56: 0x02, 60: 0x04, 59: 0x01, 62: 0x2000, 58: 0x20, 61: 0x40, 55: 0x08, 54: 0x10,
+    ]
+    private static let groupMasks: [ModifierGroup: CGEventFlags] = [
+        .shift: .maskShift, .control: .maskControl, .option: .maskAlternate, .command: .maskCommand,
+    ]
+
+    private func flagsChanged(_ e: CGEvent) {
+        let code = UInt16(e.getIntegerValueField(.keyboardEventKeycode))
+        guard let group = ModifierGroup.of(keyCode: code), let bit = Self.deviceBits[code] else {
+            gestures.interrupt() // Caps Lock, Fn
+            return
+        }
+        let isDown = e.flags.rawValue & bit != 0
+        let others = Self.groupMasks.contains { $0.key != group && e.flags.contains($0.value) }
+            || e.flags.contains(.maskSecondaryFn)
+        let time = Double(e.timestamp) / 1_000_000_000
+        for ev in gestures.flagsChanged(keyCode: code, isDown: isDown, othersHeld: others, time: time) {
+            gesture(ev)
+        }
+    }
+
+    private func gesture(_ ev: ModifierEvent) {
+        if ev == .bothShifts {
+            guard settings.bothShiftsToggle else { return }
+            cancelPendingSwitch()
+            settings.autocorrect.toggle()
+            NSSound(named: settings.autocorrect ? "Tink" : "Pop")?.play()
+            return
+        }
+        if ModifierTapDetector.matches(ev, settings.convertGesture) {
+            cancelPendingSwitch()
+            DispatchQueue.main.async { [weak self] in self?.convertHotkey() }
+            return
+        }
+        if ModifierTapDetector.matches(ev, settings.switchGesture) {
+            // если тот же модификатор двойным нажатием исправляет слово — ждём, не будет ли второго нажатия
+            if case .tap(let code) = ev, settings.convertGesture.doubleGroup == ModifierGroup.of(keyCode: code) {
+                let work = DispatchWorkItem { [weak self] in self?.switchLayout() }
+                pendingSwitch = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + gestures.doubleTapInterval, execute: work)
+            } else {
+                switchLayout()
+            }
+        }
+    }
+
+    private func cancelPendingSwitch() {
+        pendingSwitch?.cancel()
+        pendingSwitch = nil
+    }
+
+    // MARK: - Действия
+
+    /// Выполнить замену. Возвращает, пропускать ли исходное событие.
+    @discardableResult
+    private func perform(_ r: Replacement, trigger: CGEvent?) -> Bool {
+        // сначала раскладка: программы, которые смотрят на код клавиши, увидят уже новую
+        if let l = r.switchTo { sources.select(l) }
+        poster.backspace(r.deleteCount)
+        poster.type(r.text, keyCodes: r.keyCodes)
+        switch r.trigger {
+        case .none, .swallow:
+            break
+        case .repost:
+            if let trigger { poster.repost(trigger) }
+        case .replace(let s):
+            let code = trigger.map { UInt16($0.getIntegerValueField(.keyboardEventKeycode)) } ?? 0
+            poster.typeDown(s, keyCode: code)
+        }
+        return r.trigger == .none
+    }
+
+    /// Двойной ⇧ (или выбранный жест): исправить слово / отменить исправление /
+    /// перевести выделенное; если нечего — просто переключить раскладку.
+    func convertHotkey() {
+        waitForModifiersReleased { [weak self] in
+            guard let self else { return }
+            if let r = self.engine.toggleWord() {
+                self.perform(r, trigger: nil)
+                return
+            }
+            if self.selection.hasSelectedText() == true {
+                self.runSelectionOp(.layout)
+                return
+            }
+            self.switchLayout()
+        }
+    }
+
+    func switchLayout() {
+        let cur = sources.currentLang() ?? .ru
+        sources.select(cur.other)
+    }
+
+    func runSelectionOp(_ op: SelectionOp) {
+        waitForModifiersReleased { [weak self] in
+            guard let self else { return }
+            let hasSelection = self.selection.hasSelectedText()
+            // ничего не выделено — работаем с последним набранным словом
+            if hasSelection != true, self.engine.hasWord {
+                let r: Replacement?
+                switch op {
+                case .layout: r = self.engine.toggleWord()
+                case .invertCase: r = self.engine.transformWord(TextTransforms.invertCase)
+                case .translit: r = self.engine.transformWord(TextTransforms.translit)
+                }
+                if let r {
+                    self.perform(r, trigger: nil)
+                    return
+                }
+            }
+            if hasSelection == false {
+                NSSound.beep()
+                return
+            }
+            let tables = self.sources.tables
+            self.engine.reset(clean: false)
+            self.selection.replaceSelection({ text in
+                switch op {
+                case .layout: return TextTransforms.convertLayout(text, tables: tables).map { ($0.0, Optional($0.1)) }
+                case .invertCase: return (TextTransforms.invertCase(text), nil)
+                case .translit: return (TextTransforms.translit(text), nil)
+                }
+            }, completion: { [weak self] lang in
+                if let lang { self?.sources.select(lang) }
+            })
+        }
+    }
+
+    /// Дождаться, пока пользователь отпустит модификаторы (иначе ⌘C/⌘V и
+    /// напечатанные буквы смешаются с зажатыми ⌃⌥).
+    private func waitForModifiersReleased(_ body: @escaping () -> Void) {
+        let deadline = Date().addingTimeInterval(1.0)
+        func check() {
+            let f = CGEventSource.flagsState(.combinedSessionState)
+            if f.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty || Date() > deadline {
+                body()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { check() }
+            }
+        }
+        check()
+    }
+
+    // MARK: - Меню и окна
+
+    func toggleExclusionForFrontmost() {
+        guard let id = frontmostBundleID else { return }
+        settings.setExcluded(id, !settings.isExcluded(id))
+    }
+
+    func showSettings(tab: SettingsTab = .general) {
+        if settingsWindow == nil { settingsWindow = SettingsWindowController(controller: self) }
+        settingsWindow?.show(tab: tab)
+    }
+}

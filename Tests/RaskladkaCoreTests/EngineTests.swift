@@ -1,0 +1,205 @@
+import XCTest
+@testable import RaskladkaCore
+
+final class EngineTests: XCTestCase {
+    var learning: LearningStore!
+    var engine: TypingEngine!
+    var field: FakeField!
+    var now = Date(timeIntervalSince1970: 1_000_000)
+
+    override func setUp() {
+        learning = LearningStore(url: nil, threshold: 2)
+        let det = Shared.detector()
+        det.learning = learning
+        engine = TypingEngine(tables: Shared.tables)
+        engine.detector = det
+        engine.learning = learning
+        engine.clock = { [unowned self] in self.now }
+        field = FakeField(engine: engine, layout: .en)
+    }
+
+    func testFixesWordOnSpace() {
+        field.type(keys: "ntcn ")   // «тест» — короче 5 букв, исправится по пробелу
+        XCTAssertEqual(field.text, "тест ")
+        XCTAssertEqual(field.layout, .ru)
+        XCTAssertEqual(field.replacements.last?.reason, .auto)
+    }
+
+    func testFixesLongWordBeforeItEnds() {
+        field.type(keys: "ghbdt")
+        XCTAssertEqual(field.text, "приве")
+        XCTAssertEqual(field.layout, .ru)
+        field.type(keys: "т ")       // дальше уже в русской раскладке
+        XCTAssertEqual(field.text, "привет ")
+        XCTAssertEqual(field.replacements.count, 1)
+    }
+
+    func testPunctuationIsConvertedWithWord() {
+        field.type(keys: "ntcn?")
+        XCTAssertEqual(field.text, "тест,")
+    }
+
+    func testEnglishInRussianLayout() {
+        field.switchLayout(.ru)
+        field.type(keys: "руддщ ")
+        XCTAssertEqual(field.text, "hello ")
+        XCTAssertEqual(field.layout, .en)
+    }
+
+    func testNormalTextUntouched() {
+        field.type(keys: "hello world, this is fine. ")
+        XCTAssertEqual(field.text, "hello world, this is fine. ")
+        XCTAssertTrue(field.replacements.isEmpty)
+        field.switchLayout(.ru)
+        field.type(keys: "привет, мир! всё хорошо. ")
+        XCTAssertEqual(field.text, "hello world, this is fine. привет, мир! всё хорошо. ")
+        XCTAssertTrue(field.replacements.isEmpty)
+    }
+
+    func testSentenceInWrongLayout() {
+        field.type(keys: "z ljvf? rfr ltkf ")
+        XCTAssertEqual(field.text, "я дома, как дела ")
+    }
+
+    func testEnterSendsCorrectedText() {
+        field.type(keys: "ntcn")
+        field.enter()
+        XCTAssertEqual(field.text, "тест\n")
+        XCTAssertFalse(field.hotkey())   // после Enter отменять нечего
+    }
+
+    func testHotkeyUndoesAutoCorrection() {
+        field.type(keys: "ntcn ")
+        XCTAssertEqual(field.text, "тест ")
+        XCTAssertTrue(field.hotkey())
+        XCTAssertEqual(field.text, "ntcn ")
+        XCTAssertEqual(field.layout, .en)
+        XCTAssertEqual(field.replacements.last?.reason, .undo)
+    }
+
+    func testLearnsAfterTwoUndos() {
+        for i in 0..<2 {
+            field.type(keys: "ntcn ")
+            XCTAssertEqual(field.text.hasSuffix("тест "), true, "попытка \(i)")
+            field.hotkey()
+            field.type(keys: "ok ")      // следующее слово фиксирует отмену
+            now += 300
+        }
+        XCTAssertTrue(learning.isNever("ntcn", .en))
+        field.text = ""
+        field.type(keys: "ntcn ")
+        XCTAssertEqual(field.text, "ntcn ")
+    }
+
+    func testRetypingInOriginalLayoutRejectsCorrection() {
+        field.type(keys: "ntcn ")
+        XCTAssertEqual(field.text, "тест ")
+        field.backspace(5)
+        XCTAssertEqual(field.text, "")
+        field.switchLayout(.en)
+        field.type(keys: "ntcn ")
+        XCTAssertEqual(field.text, "ntcn ", "перенабранное в той же раскладке не трогаем")
+        XCTAssertEqual(learning.counter("ntcn", .en).rejected, 1)
+    }
+
+    func testManualConversionOfLastWordAndLearningAlways() {
+        engine.autocorrect = false
+        for _ in 0..<2 {
+            field.text = ""
+            field.switchLayout(.en)
+            field.type(keys: "ntcn ")
+            XCTAssertEqual(field.text, "ntcn ")
+            XCTAssertTrue(field.hotkey())
+            XCTAssertEqual(field.text, "тест ")
+            XCTAssertEqual(field.layout, .ru)
+            field.type(keys: "ок ")
+        }
+        XCTAssertTrue(learning.isAlways("ntcn", .en))
+    }
+
+    func testHotkeyOnCurrentWordTogglesBackAndForth() {
+        engine.autocorrect = false
+        field.type(keys: "ghbd")
+        field.hotkey()
+        XCTAssertEqual(field.text, "прив")
+        field.hotkey()
+        XCTAssertEqual(field.text, "ghbd")
+    }
+
+    func testSingleLetterAndContext() {
+        field.type(keys: "z ")
+        XCTAssertEqual(field.text, "я ")
+        field.text = ""
+        engine.reset()
+        now += 600
+        field.switchLayout(.en)
+        field.type(keys: "plan b ")
+        XCTAssertEqual(field.text, "plan b ")
+    }
+
+    func testWordsGluedToDigitsAreNotTouched() {
+        field.type(keys: "b2b ")
+        XCTAssertEqual(field.text, "b2b ")
+        field.type(keys: "mp3 ")
+        XCTAssertEqual(field.text, "b2b mp3 ")
+    }
+
+    func testBackspaceIntoWordThenSpaceKeepsIt() {
+        field.type(keys: "hello ")
+        field.backspace()
+        field.type(keys: " ")
+        XCTAssertEqual(field.text, "hello ")
+        XCTAssertTrue(field.replacements.isEmpty)
+    }
+
+    func testCaseTransformOnLastWord() {
+        field.switchLayout(.ru)
+        engine.autocorrect = false
+        field.type(keys: "пРИВЕТ ")
+        let r = engine.transformWord(TextTransforms.invertCase)
+        XCTAssertNotNil(r)
+        field.apply(r!, triggerText: nil)
+        XCTAssertEqual(field.text, "Привет ")
+    }
+}
+
+final class ModifierGestureTests: XCTestCase {
+    func testDoubleShift() {
+        let d = ModifierTapDetector()
+        XCTAssertEqual(d.flagsChanged(keyCode: 56, isDown: true, othersHeld: false, time: 0), [])
+        XCTAssertEqual(d.flagsChanged(keyCode: 56, isDown: false, othersHeld: false, time: 0.1), [.tap(keyCode: 56)])
+        XCTAssertEqual(d.flagsChanged(keyCode: 60, isDown: true, othersHeld: false, time: 0.3), [])
+        XCTAssertEqual(d.flagsChanged(keyCode: 60, isDown: false, othersHeld: false, time: 0.4), [.tap(keyCode: 60), .doubleTap(.shift)])
+    }
+
+    func testSlowOrInterruptedTapsDoNotCount() {
+        let d = ModifierTapDetector()
+        _ = d.flagsChanged(keyCode: 56, isDown: true, othersHeld: false, time: 0)
+        _ = d.flagsChanged(keyCode: 56, isDown: false, othersHeld: false, time: 0.1)
+        d.interrupt() // нажали букву
+        _ = d.flagsChanged(keyCode: 56, isDown: true, othersHeld: false, time: 0.2)
+        XCTAssertEqual(d.flagsChanged(keyCode: 56, isDown: false, othersHeld: false, time: 0.3), [.tap(keyCode: 56)])
+        // удержание дольше порога — не тап
+        _ = d.flagsChanged(keyCode: 56, isDown: true, othersHeld: false, time: 1)
+        XCTAssertEqual(d.flagsChanged(keyCode: 56, isDown: false, othersHeld: false, time: 2), [])
+        // ⌘⇧ — аккорд, не тап
+        _ = d.flagsChanged(keyCode: 56, isDown: true, othersHeld: true, time: 3)
+        XCTAssertEqual(d.flagsChanged(keyCode: 56, isDown: false, othersHeld: true, time: 3.1), [])
+    }
+
+    func testBothShifts() {
+        let d = ModifierTapDetector()
+        _ = d.flagsChanged(keyCode: 56, isDown: true, othersHeld: false, time: 0)
+        XCTAssertEqual(d.flagsChanged(keyCode: 60, isDown: true, othersHeld: false, time: 0.05), [.bothShifts])
+        XCTAssertEqual(d.flagsChanged(keyCode: 60, isDown: false, othersHeld: false, time: 0.1), [])
+        XCTAssertEqual(d.flagsChanged(keyCode: 56, isDown: false, othersHeld: false, time: 0.12), [])
+    }
+
+    func testGestureMatching() {
+        XCTAssertTrue(ModifierTapDetector.matches(.doubleTap(.shift), .doubleShift))
+        XCTAssertFalse(ModifierTapDetector.matches(.doubleTap(.shift), .doubleOption))
+        XCTAssertTrue(ModifierTapDetector.matches(.tap(keyCode: 61), .rightOption))
+        XCTAssertFalse(ModifierTapDetector.matches(.tap(keyCode: 58), .rightOption))
+        XCTAssertTrue(ModifierTapDetector.matches(.tap(keyCode: 60), .singleShift))
+    }
+}

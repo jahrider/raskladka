@@ -1,0 +1,333 @@
+import Foundation
+
+/// Что сделать с клавишей, которая вызвала замену.
+public enum TriggerHandling: Equatable, Sendable {
+    /// Замена вызвана не клавишей (горячая клавиша-модификатор) — событие пропускаем.
+    case none
+    /// Клавиша уже учтена в тексте замены — событие проглатываем.
+    case swallow
+    /// Проглатываем и отправляем ту же клавишу заново после текста замены (пробел, Enter).
+    case repost
+    /// Проглатываем и вместо неё печатаем этот символ (знак в новой раскладке: «?» → «,»).
+    case replace(String)
+}
+
+/// Замена текста перед курсором.
+public struct Replacement: Equatable, Sendable {
+    public enum Reason: Equatable, Sendable { case auto, early, revertEarly, undo, manual, transform }
+
+    /// Сколько символов стереть перед курсором.
+    public var deleteCount: Int
+    /// Что напечатать вместо них.
+    public var text: String
+    /// Коды клавиш для символов `text` (если известны) — для программ, которые смотрят на код.
+    public var keyCodes: [UInt16]
+    /// На какую раскладку переключиться.
+    public var switchTo: Lang?
+    public var trigger: TriggerHandling
+    public var reason: Reason
+}
+
+/// Чему научился движок (для уведомлений).
+public enum LearnEvent: Equatable, Sendable {
+    case never(String, Lang)
+    case always(String, Lang)
+}
+
+/// Отслеживает набираемый текст по нажатиям и решает, когда и что заменить.
+/// Ничего не знает про macOS: получает нажатия, возвращает замены.
+public final class TypingEngine {
+    public var tables: [Lang: LayoutTable] { didSet { reset() } }
+    public var detector: Detector?
+    public var learning: LearningStore?
+    public var autocorrect = true
+    public var clock: () -> Date = Date.init
+    public var onLearn: ((LearnEvent) -> Void)?
+    /// Сколько секунд помнить язык предыдущих слов.
+    public var contextLifetime: TimeInterval = 60
+    /// Сколько секунд помнить автоисправление, чтобы узнать «стер и набрал заново».
+    public var retypeWindow: TimeInterval = 120
+
+    static let softPunctuation: Set<Character> = [".", ",", "!", "?", ":", ";", ")", "\"", "»", "…", "'"]
+    static let openers: Set<Character> = ["(", "«", "\"", "'"]
+
+    // Текущее слово
+    private(set) var word: [KeyStroke] = []
+    private var wordOrig: Lang = .en      // в какой раскладке слово начали набирать
+    private var wordLayout: Lang = .en    // в какой раскладке оно сейчас на экране
+    private var wordClean = true          // начато после пробела/знака/с начала
+    private var wordMixed = false         // раскладку сменили посреди слова
+    private var wordAuto = false          // исправлено автоматически до конца слова
+    private var wordManual = false        // исправлено горячей клавишей
+    private var nextClean = true
+
+    struct LastWord {
+        var strokes: [KeyStroke]
+        var orig: Lang
+        var layout: Lang
+        var trailing: [KeyStroke]
+        var auto: Bool
+    }
+    private(set) var last: LastWord?
+    private var context: (lang: Lang, at: Date)?
+    private var recentAuto: [(codes: [UInt16], from: Lang, at: Date)] = []
+
+    public init(tables: [Lang: LayoutTable]) {
+        self.tables = tables
+    }
+
+    /// Есть ли слово, которое можно исправить горячей клавишей.
+    public var hasWord: Bool { !word.isEmpty || last != nil }
+
+    // MARK: - Входные события
+
+    /// Печатная клавиша (буква, цифра, знак, пробел) в раскладке `layout`.
+    public func type(_ stroke: KeyStroke, layout: Lang) -> Replacement? {
+        guard let tL = tables[layout], let tA = tables[layout.other] else { reset(); return nil }
+        let cL = tL.character(for: stroke), cA = tA.character(for: stroke)
+        let letterish = (cL?.isLetter ?? false) || (cA?.isLetter ?? false)
+
+        if letterish {
+            if word.isEmpty {
+                commitLast()
+                wordOrig = layout; wordLayout = layout
+                wordClean = nextClean; wordMixed = false; wordAuto = false; wordManual = false
+            } else if layout != wordLayout {
+                wordMixed = true
+                wordLayout = layout
+            }
+            word.append(stroke)
+            nextClean = true
+            return earlyCheck(layout: layout, tL: tL, tA: tA)
+        }
+
+        let soft = stroke.keyCode == 49
+            || cL.map { Self.softPunctuation.contains($0) } == true
+            || cA.map { Self.softPunctuation.contains($0) } == true
+        if word.isEmpty {
+            if soft, var l = last, l.trailing.count < 3 {
+                l.trailing.append(stroke)
+                last = l
+            } else {
+                commitLast()
+            }
+            nextClean = soft || cL.map { Self.openers.contains($0) } == true
+            return nil
+        }
+        return finishWord(boundary: stroke, soft: soft, final: false)
+    }
+
+    /// Enter или Tab: слово заканчивается, отменить исправление после этого уже нельзя.
+    public func lineBreak(_ stroke: KeyStroke) -> Replacement? {
+        if word.isEmpty {
+            commitLast()
+            nextClean = true
+            return nil
+        }
+        return finishWord(boundary: stroke, soft: true, final: true)
+    }
+
+    public func backspace() {
+        if !word.isEmpty {
+            word.removeLast()
+            return
+        }
+        guard var l = last else { return }
+        if !l.trailing.isEmpty { l.trailing.removeLast() }
+        if l.trailing.isEmpty {
+            // курсор снова сразу после слова — продолжаем его редактировать
+            word = l.strokes
+            wordOrig = l.orig; wordLayout = l.layout
+            wordClean = true; wordMixed = false; wordAuto = l.auto; wordManual = false
+            last = nil
+        } else {
+            last = l
+        }
+    }
+
+    /// Курсор ушёл неизвестно куда (стрелки, клик, сочетание с ⌘, другое приложение).
+    /// `clean` — можно ли считать следующее слово началом нового.
+    public func reset(clean: Bool = true) {
+        if !word.isEmpty {
+            last = LastWord(strokes: word, orig: wordOrig, layout: wordLayout, trailing: [], auto: wordAuto)
+            word = []
+        }
+        commitLast()
+        nextClean = clean
+    }
+
+    // MARK: - Горячие клавиши
+
+    /// Двойной ⇧: перевести текущее/последнее слово в другую раскладку
+    /// (это же отменяет автоисправление). nil — исправлять нечего.
+    public func toggleWord() -> Replacement? {
+        if !word.isEmpty {
+            let newL = wordLayout.other
+            guard let tNew = tables[newL], let tOld = tables[wordLayout] else { return nil }
+            let reason: Replacement.Reason = (wordAuto && newL == wordOrig) ? .undo : .manual
+            let rep = Replacement(deleteCount: word.count, text: tNew.renderStrict(word, fallback: tOld),
+                                  keyCodes: word.map(\.keyCode), switchTo: newL, trigger: .none, reason: reason)
+            if reason == .undo { forgetAuto(word, from: wordOrig) }
+            wordLayout = newL
+            wordManual = true
+            context = (newL, clock())
+            return rep
+        }
+        guard var l = last, let tNew = tables[l.layout.other], let tOld = tables[l.layout] else { return nil }
+        let newL = l.layout.other
+        let all = l.strokes + l.trailing
+        let reason: Replacement.Reason = (l.auto && newL == l.orig) ? .undo : .manual
+        let rep = Replacement(deleteCount: all.count, text: tNew.renderStrict(all, fallback: tOld),
+                              keyCodes: all.map(\.keyCode), switchTo: newL, trigger: .none, reason: reason)
+        if reason == .undo { forgetAuto(l.strokes, from: l.orig) }
+        l.layout = newL
+        last = l
+        context = (newL, clock())
+        return rep
+    }
+
+    /// Применить преобразование (регистр, транслит) к текущему/последнему слову.
+    public func transformWord(_ f: (String) -> String) -> Replacement? {
+        if !word.isEmpty, let t = tables[wordLayout] {
+            let text = t.renderStrict(word, fallback: tables[wordLayout.other])
+            let new = f(text)
+            guard new != text else { return nil }
+            let rep = Replacement(deleteCount: word.count, text: new, keyCodes: [], switchTo: nil, trigger: .none, reason: .transform)
+            word = []; last = nil; nextClean = false
+            return rep
+        }
+        guard let l = last, let t = tables[l.layout] else { return nil }
+        let other = tables[l.layout.other]
+        let text = t.renderStrict(l.strokes, fallback: other)
+        let tail = t.renderStrict(l.trailing, fallback: other)
+        let new = f(text)
+        guard new != text else { return nil }
+        last = nil; nextClean = false
+        return Replacement(deleteCount: l.strokes.count + l.trailing.count, text: new + tail, keyCodes: [],
+                           switchTo: nil, trigger: .none, reason: .transform)
+    }
+
+    // MARK: - Внутреннее
+
+    private var currentContext: Lang? {
+        guard let c = context, clock().timeIntervalSince(c.at) < contextLifetime else { return nil }
+        return c.lang
+    }
+
+    /// Было ли недавно автоисправление этих же клавиш из раскладки `from`
+    /// (`prefix` — текущие нажатия могут быть началом того слова).
+    private func recentlyAutoConverted(_ strokes: [KeyStroke], from: Lang, prefix: Bool) -> Int? {
+        let now = clock()
+        recentAuto.removeAll { now.timeIntervalSince($0.at) > retypeWindow }
+        let codes = strokes.map(\.keyCode)
+        return recentAuto.lastIndex { e in
+            e.from == from && (prefix ? e.codes.starts(with: codes) : e.codes == codes)
+        }
+    }
+
+    private func forgetAuto(_ strokes: [KeyStroke], from: Lang) {
+        if let i = recentlyAutoConverted(strokes, from: from, prefix: false) { recentAuto.remove(at: i) }
+    }
+
+    private func earlyCheck(layout: Lang, tL: LayoutTable, tA: LayoutTable) -> Replacement? {
+        guard autocorrect, wordClean, !wordMixed, !wordAuto, !wordManual,
+              let det = detector, det.config.earlyEnabled, word.count >= det.config.earlyMinLength else { return nil }
+        let typed = tL.render(word), alt = tA.render(word)
+        guard typed.count == word.count, alt.count == word.count else { return nil }
+        if recentlyAutoConverted(word, from: layout, prefix: true) != nil { return nil }
+        guard det.decideEarly(typed: typed, alt: alt, cur: layout, context: currentContext) else { return nil }
+        wordAuto = true
+        wordLayout = layout.other
+        context = (layout.other, clock())
+        // текущая клавиша ещё не на экране: стираем всё, кроме неё, и печатаем слово целиком
+        return Replacement(deleteCount: word.count - 1, text: alt, keyCodes: word.map(\.keyCode),
+                           switchTo: layout.other, trigger: .swallow, reason: .early)
+    }
+
+    private func finishWord(boundary: KeyStroke, soft: Bool, final: Bool) -> Replacement? {
+        var rep: Replacement?
+        var autoApplied = wordAuto
+        let L = wordLayout
+
+        if wordAuto, !wordManual, !wordMixed, let det = detector {
+            // Слово исправили на лету. Если целиком в исходной раскладке это обычное
+            // слово, которое детектор оставил бы как есть, — вернём как было.
+            let orig = wordOrig
+            if let tO = tables[orig], let tA = tables[orig.other] {
+                let typed = tO.render(word), alt = tA.render(word)
+                let d = det.decide(typed: typed, alt: alt, cur: orig, context: nil)
+                if !d.convert, det.models[orig]?.contains(det.splitCore(typed, lang: orig).core) == true {
+                    rep = makeReplacement(to: orig, boundary: boundary, reason: .revertEarly)
+                    autoApplied = false
+                    context = (orig, clock())
+                }
+            }
+        } else if !wordAuto, !wordManual, autocorrect, soft, wordClean, !wordMixed, let det = detector,
+                  let tL = tables[L], let tA = tables[L.other] {
+            let typed = tL.render(word), alt = tA.render(word)
+            if typed.count == word.count, alt.count == word.count {
+                if let i = recentlyAutoConverted(word, from: L, prefix: false) {
+                    // Это слово недавно исправили, а его стерли и набрали заново
+                    // в той же раскладке — значит, исправление было лишним.
+                    recentAuto.remove(at: i)
+                    learnRejection(typed, L)
+                    context = (L, clock())
+                } else {
+                    let d = det.decide(typed: typed, alt: alt, cur: L, context: currentContext)
+                    if let lang = d.language { context = (lang, clock()) }
+                    if d.convert {
+                        rep = makeReplacement(to: L.other, boundary: boundary, reason: .auto)
+                        autoApplied = true
+                    }
+                }
+            }
+        }
+
+        if let rep, let to = rep.switchTo { wordLayout = to }
+        if autoApplied, wordLayout != wordOrig {
+            recentAuto.append((word.map(\.keyCode), wordOrig, clock()))
+            if recentAuto.count > 20 { recentAuto.removeFirst() }
+        }
+
+        let finished = LastWord(strokes: word, orig: wordOrig, layout: wordLayout,
+                                trailing: [boundary], auto: autoApplied)
+        word = []
+        last = finished
+        if final || !soft {
+            commitLast()
+            nextClean = final
+        } else {
+            nextClean = true
+        }
+        return rep
+    }
+
+    private func makeReplacement(to newL: Lang, boundary: KeyStroke, reason: Replacement.Reason) -> Replacement? {
+        guard let tNew = tables[newL], let tOld = tables[wordLayout] else { return nil }
+        var trigger = TriggerHandling.repost
+        if let b = tNew.character(for: boundary), let o = tOld.character(for: boundary), b != o {
+            trigger = .replace(String(b))
+        }
+        return Replacement(deleteCount: word.count, text: tNew.renderStrict(word, fallback: tOld),
+                           keyCodes: word.map(\.keyCode), switchTo: newL, trigger: trigger, reason: reason)
+    }
+
+    /// Слово окончательно ушло: учимся на том, что с ним сделал пользователь.
+    private func commitLast() {
+        guard let l = last else { return }
+        last = nil
+        guard let t = tables[l.orig] else { return }
+        let text = t.render(l.strokes)
+        guard !text.isEmpty else { return }
+        if l.auto, l.layout == l.orig {
+            learnRejection(text, l.orig)
+        } else if !l.auto, l.layout != l.orig, let learning {
+            if learning.recordForced(text, l.orig) { onLearn?(.always(text.lowercased(), l.orig)) }
+        }
+    }
+
+    private func learnRejection(_ text: String, _ lang: Lang) {
+        guard let learning else { return }
+        if learning.recordRejection(text, lang) { onLearn?(.never(text.lowercased(), lang)) }
+    }
+}
