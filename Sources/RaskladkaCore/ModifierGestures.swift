@@ -21,6 +21,9 @@ public enum ModifierGesture: String, CaseIterable, Codable, Sendable {
     case off
     case doubleShift, doubleOption, doubleControl, doubleCommand
     case singleShift, rightOption, rightCommand
+    case anyCommand, leftCommand
+    /// Левый ⌘ — английская, правый ⌘ — русская (только для переключения раскладки).
+    case commandSides
 
     public var title: String {
         switch self {
@@ -32,6 +35,9 @@ public enum ModifierGesture: String, CaseIterable, Codable, Sendable {
         case .singleShift: return "Одиночный ⇧ Shift"
         case .rightOption: return "Правый ⌥ Option"
         case .rightCommand: return "Правый ⌘ Command"
+        case .anyCommand: return "⌘ Command (левый или правый)"
+        case .leftCommand: return "Левый ⌘ Command"
+        case .commandSides: return "Левый ⌘ — английская, правый ⌘ — русская"
         }
     }
 
@@ -44,6 +50,14 @@ public enum ModifierGesture: String, CaseIterable, Codable, Sendable {
         default: return nil
         }
     }
+}
+
+/// Что делает жест переключения раскладки.
+public enum LayoutSwitch: Equatable, Sendable {
+    /// Переключить на другую (русская ↔ английская).
+    case toggle
+    /// Включить именно эту.
+    case select(Lang)
 }
 
 /// Что распознал детектор.
@@ -124,7 +138,22 @@ public final class ModifierTapDetector {
         case (.tap(let code), .singleShift): return code == 56 || code == 60
         case (.tap(let code), .rightOption): return code == 61
         case (.tap(let code), .rightCommand): return code == 54
+        case (.tap(let code), .leftCommand): return code == 55
+        case (.tap(let code), .anyCommand), (.tap(let code), .commandSides): return code == 54 || code == 55
         default: return false
         }
+    }
+
+    /// Какое переключение раскладки вызывает событие при выбранном жесте (nil — никакого).
+    public static func layoutSwitch(_ event: ModifierEvent, _ gesture: ModifierGesture) -> LayoutSwitch? {
+        if gesture == .commandSides {
+            guard case .tap(let code) = event else { return nil }
+            switch code {
+            case 55: return .select(.en)
+            case 54: return .select(.ru)
+            default: return nil
+            }
+        }
+        return matches(event, gesture) ? .toggle : nil
     }
 }

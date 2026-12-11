@@ -21,7 +21,8 @@ final class AppController {
     private var statusMenu: StatusMenu?
     private var settingsWindow: SettingsWindowController?
     private var permissionTimer: Timer?
-    private var pendingSwitch: DispatchWorkItem?
+    private var pendingSwitch: (work: DispatchWorkItem, action: LayoutSwitch)?
+    private var activityAtModifierDown: UInt64 = 0
 
     enum SelectionOp {
         case layout, invertCase, translit
@@ -182,7 +183,7 @@ final class AppController {
             return true
         default: // клик мышью: курсор мог уйти куда угодно
             gestures.interrupt()
-            cancelPendingSwitch()
+            flushPendingSwitch()
             engine.reset(clean: true)
             return true
         }
@@ -190,7 +191,7 @@ final class AppController {
 
     private func keyDown(_ e: CGEvent) -> Bool {
         gestures.interrupt()
-        cancelPendingSwitch()
+        flushPendingSwitch()
         let code = UInt16(e.getIntegerValueField(.keyboardEventKeycode))
         let flags = e.flags
         let cmd = flags.contains(.maskCommand), ctrl = flags.contains(.maskControl), opt = flags.contains(.maskAlternate)
@@ -242,12 +243,27 @@ final class AppController {
             return
         }
         let isDown = e.flags.rawValue & bit != 0
+        // Между нажатием и отпусканием модификатора система видела клавишу или прокрутку,
+        // которую перехватчику не показали (⌘Tab, ⌘Space и другие системные сочетания), —
+        // это сочетание, а не одиночное нажатие.
+        let activity = Self.inputActivity()
+        if isDown {
+            activityAtModifierDown = activity
+        } else if activity != activityAtModifierDown {
+            gestures.interrupt()
+        }
         let others = Self.groupMasks.contains { $0.key != group && e.flags.contains($0.value) }
             || e.flags.contains(.maskSecondaryFn)
         let time = Double(e.timestamp) / 1_000_000_000
         for ev in gestures.flagsChanged(keyCode: code, isDown: isDown, othersHeld: others, time: time) {
             gesture(ev)
         }
+    }
+
+    /// Сколько нажатий клавиш и прокруток насчитала система с момента входа.
+    private static func inputActivity() -> UInt64 {
+        UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown))
+            + UInt64(CGEventSource.counterForEventType(.hidSystemState, eventType: .scrollWheel))
     }
 
     private func gesture(_ ev: ModifierEvent) {
@@ -263,21 +279,34 @@ final class AppController {
             DispatchQueue.main.async { [weak self] in self?.convertHotkey() }
             return
         }
-        if ModifierTapDetector.matches(ev, settings.switchGesture) {
+        if let action = ModifierTapDetector.layoutSwitch(ev, settings.switchGesture) {
             // если тот же модификатор двойным нажатием исправляет слово — ждём, не будет ли второго нажатия
             if case .tap(let code) = ev, settings.convertGesture.doubleGroup == ModifierGroup.of(keyCode: code) {
-                let work = DispatchWorkItem { [weak self] in self?.switchLayout() }
-                pendingSwitch = work
+                cancelPendingSwitch()
+                let work = DispatchWorkItem { [weak self] in
+                    self?.pendingSwitch = nil
+                    self?.switchLayout(action)
+                }
+                pendingSwitch = (work, action)
                 DispatchQueue.main.asyncAfter(deadline: .now() + gestures.doubleTapInterval, execute: work)
             } else {
-                switchLayout()
+                switchLayout(action)
             }
         }
     }
 
+    /// Второго нажатия не будет (второй тап отменяет переключение сам).
     private func cancelPendingSwitch() {
-        pendingSwitch?.cancel()
+        pendingSwitch?.work.cancel()
         pendingSwitch = nil
+    }
+
+    /// Пользователь уже печатает или кликает — переключить раскладку сразу, не дожидаясь паузы.
+    private func flushPendingSwitch() {
+        guard let p = pendingSwitch else { return }
+        p.work.cancel()
+        pendingSwitch = nil
+        switchLayout(p.action)
     }
 
     // MARK: - Действия
@@ -318,9 +347,11 @@ final class AppController {
         }
     }
 
-    func switchLayout() {
-        let cur = sources.currentLang() ?? .ru
-        sources.select(cur.other)
+    func switchLayout(_ action: LayoutSwitch = .toggle) {
+        switch action {
+        case .toggle: sources.select((sources.currentLang() ?? .ru).other)
+        case .select(let lang): sources.select(lang)
+        }
     }
 
     func runSelectionOp(_ op: SelectionOp) {

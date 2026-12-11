@@ -33,7 +33,7 @@ final class SettingsStore: ObservableObject {
             "earlyCorrection": true,
             "singleLetters": true,
             "convertGesture": ModifierGesture.doubleShift.rawValue,
-            "switchGesture": ModifierGesture.off.rawValue,
+            "switchGesture": ModifierGesture.anyCommand.rawValue,
             "bothShiftsToggle": true,
             "selectionHotkeys": true,
             "learningThreshold": 2,
@@ -43,7 +43,7 @@ final class SettingsStore: ObservableObject {
         earlyCorrection = d.bool(forKey: "earlyCorrection")
         singleLetters = d.bool(forKey: "singleLetters")
         convertGesture = ModifierGesture(rawValue: d.string(forKey: "convertGesture") ?? "") ?? .doubleShift
-        switchGesture = ModifierGesture(rawValue: d.string(forKey: "switchGesture") ?? "") ?? .off
+        switchGesture = ModifierGesture(rawValue: d.string(forKey: "switchGesture") ?? "") ?? .anyCommand
         bothShiftsToggle = d.bool(forKey: "bothShiftsToggle")
         selectionHotkeys = d.bool(forKey: "selectionHotkeys")
         learningThreshold = max(1, d.integer(forKey: "learningThreshold"))

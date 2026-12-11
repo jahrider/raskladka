@@ -109,7 +109,8 @@ private struct GeneralTab: View {
 
     private let convertChoices: [ModifierGesture] = [.doubleShift, .doubleOption, .doubleControl, .doubleCommand,
                                                      .rightOption, .rightCommand, .off]
-    private let switchChoices: [ModifierGesture] = [.off, .singleShift, .rightOption, .rightCommand]
+    private let switchChoices: [ModifierGesture] = [.anyCommand, .commandSides, .leftCommand, .rightCommand,
+                                                    .singleShift, .rightOption, .off]
 
     var body: some View {
         Form {
@@ -120,12 +121,19 @@ private struct GeneralTab: View {
                 Toggle("Исправлять однобуквенные слова (z → я, f → а)", isOn: $settings.singleLetters)
                     .disabled(!settings.autocorrect)
             }
+            Section {
+                Picker("Переключать клавишей", selection: $settings.switchGesture) {
+                    ForEach(switchChoices, id: \.self) { Text($0.title).tag($0) }
+                }
+            } header: {
+                Text("Переключение раскладки")
+            } footer: {
+                Text("Короткое нажатие без других клавиш. ⌘C, ⌘V, ⌘Tab и другие сочетания работают как обычно.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Горячие клавиши") {
                 Picker("Исправить слово / отменить", selection: $settings.convertGesture) {
                     ForEach(convertChoices, id: \.self) { Text($0.title).tag($0) }
-                }
-                Picker("Переключить раскладку", selection: $settings.switchGesture) {
-                    ForEach(switchChoices, id: \.self) { Text($0.title).tag($0) }
                 }
                 Toggle("Оба ⇧ вместе — включить/выключить исправление", isOn: $settings.bothShiftsToggle)
                 Toggle("⌃⌥R, ⌃⌥C, ⌃⌥T — раскладка, регистр, транслит выделенного", isOn: $settings.selectionHotkeys)
@@ -276,7 +284,7 @@ private struct HelpTab: View {
                     Text("Как это работает").font(.headline)
                     Text("Раскладка следит за набором и, если слово набрано не в той раскладке («ghbdtn» вместо «привет»), стирает его, печатает правильно и переключает раскладку. Длинные слова исправляются уже с 5-й буквы, короткие — по пробелу, знаку препинания или Enter (сообщение уйдёт уже исправленным).")
                     Text("Горячие клавиши").font(.headline)
-                    Text("• Двойной ⇧ — исправить последнее слово; сразу после автоисправления — отменить его. Если выделен текст — перевести выделенное. Если исправлять нечего — переключить раскладку.\n• ⌃⌥R — раскладка выделенного текста, ⌃⌥C — инверсия регистра («пРИВЕТ» → «Привет»), ⌃⌥T — транслит («privet» ↔ «привет»). Без выделения действуют на последнее слово.\n• Оба ⇧ вместе — включить/выключить автоисправление.")
+                    Text("• Двойной ⇧ — исправить последнее слово; сразу после автоисправления — отменить его. Если выделен текст — перевести выделенное. Если исправлять нечего — переключить раскладку.\n• Короткое нажатие ⌘ — переключить раскладку (можно выбрать: любой ⌘, левый ⌘ — английская и правый ⌘ — русская, только левый или только правый).\n• ⌃⌥R — раскладка выделенного текста, ⌃⌥C — инверсия регистра («пРИВЕТ» → «Привет»), ⌃⌥T — транслит («privet» ↔ «привет»). Без выделения действуют на последнее слово.\n• Оба ⇧ вместе — включить/выключить автоисправление.")
                 }
                 Group {
                     Text("Обучение").font(.headline)

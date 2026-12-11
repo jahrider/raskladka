@@ -202,4 +202,36 @@ final class ModifierGestureTests: XCTestCase {
         XCTAssertFalse(ModifierTapDetector.matches(.tap(keyCode: 58), .rightOption))
         XCTAssertTrue(ModifierTapDetector.matches(.tap(keyCode: 60), .singleShift))
     }
+
+    func testCommandLayoutSwitch() {
+        // любой ⌘ — переключить, левый/правый — только своей клавишей
+        XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .anyCommand), .toggle)
+        XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 54), .anyCommand), .toggle)
+        XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .leftCommand), .toggle)
+        XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 54), .leftCommand))
+        XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 54), .rightCommand), .toggle)
+        XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .rightCommand))
+        // левый ⌘ — английская, правый — русская
+        XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .commandSides), .select(.en))
+        XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 54), .commandSides), .select(.ru))
+        XCTAssertNil(ModifierTapDetector.layoutSwitch(.doubleTap(.command), .commandSides))
+        // ⇧ и выключенный жест ⌘ не трогают
+        XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 56), .anyCommand))
+        XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .off))
+    }
+
+    func testCommandTapAndCommandShortcut() {
+        let d = ModifierTapDetector()
+        // ⌘ нажали и отпустили — тап
+        _ = d.flagsChanged(keyCode: 55, isDown: true, othersHeld: false, time: 0)
+        XCTAssertEqual(d.flagsChanged(keyCode: 55, isDown: false, othersHeld: false, time: 0.1), [.tap(keyCode: 55)])
+        // ⌘C: между нажатием и отпусканием была буква — не тап
+        _ = d.flagsChanged(keyCode: 55, isDown: true, othersHeld: false, time: 1)
+        d.interrupt()
+        XCTAssertEqual(d.flagsChanged(keyCode: 55, isDown: false, othersHeld: false, time: 1.1), [])
+        // ⇧⌘ — аккорд, не тап
+        _ = d.flagsChanged(keyCode: 56, isDown: true, othersHeld: false, time: 2)
+        _ = d.flagsChanged(keyCode: 54, isDown: true, othersHeld: true, time: 2.05)
+        XCTAssertEqual(d.flagsChanged(keyCode: 54, isDown: false, othersHeld: true, time: 2.1), [])
+    }
 }

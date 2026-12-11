@@ -56,7 +56,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if s.selectionHotkeys {
             info("⌃⌥R / ⌃⌥C / ⌃⌥T — раскладка / регистр / транслит выделенного")
         }
-        if s.switchGesture != .off { info("\(s.switchGesture.title) — переключить раскладку") }
+        switch s.switchGesture {
+        case .off: break
+        case .commandSides: info(s.switchGesture.title)
+        default: info("\(s.switchGesture.title) — переключить раскладку")
+        }
         if s.bothShiftsToggle { info("Оба ⇧ вместе — включить/выключить автоисправление") }
 
         if !controller.recentLearned.isEmpty {
