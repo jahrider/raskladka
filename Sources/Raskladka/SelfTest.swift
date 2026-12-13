@@ -31,13 +31,13 @@ final class SelfTest {
 
         // «Русская — ПК» совпадает со встроенной таблицей полностью, у «Русской» (Apple)
         // другие знаки препинания, поэтому для неё — только буквы.
-        let russian: [(id: String, punctuation: Bool)] = [
-            ("com.apple.keylayout.RussianWin", true),
-            ("com.apple.keylayout.Russian", false),
+        let russian: [(id: String, builtin: LayoutTable, punctuation: Bool)] = [
+            ("com.apple.keylayout.RussianWin", .russianPC(), true),
+            ("com.apple.keylayout.Russian", .russianApple(), false),
         ]
-        for (id, punctuation) in russian {
+        for (id, builtin, punctuation) in russian {
             guard let r = systemTable(id, .ru) else { continue }
-            compareLetters(r, LayoutTable.russianPC())
+            compareLetters(r, builtin)
             let tables: [Lang: LayoutTable] = [.en: us, .ru: r]
             let name = "US + " + id.replacingOccurrences(of: "com.apple.keylayout.", with: "")
             expect(tables, detector, name, keys: "ghbdtn ", in: .en, gives: "привет ")
@@ -52,6 +52,12 @@ final class SelfTest {
             let conv = TextTransforms.convertLayout("ghbdtn vbh", tables: tables)
             check(conv?.0 == "привет мир" && conv?.1 == .ru,
                   "\(name): выделенное «ghbdtn vbh» → «\(conv?.0 ?? "—")»")
+            // знаки без букв: «10» + ⇧4 в русской раскладке → те же клавиши в английской
+            if let pct = r.character(for: KeyStroke(21, shift: true)) {
+                let typed = "10" + String(pct)
+                let sym = TextTransforms.convertLayout(typed, tables: tables, fallback: .ru)
+                check(sym?.0 == "10$", "\(name): выделенное «\(typed)» → «\(sym?.0 ?? "—")»")
+            }
         }
         return finish()
     }

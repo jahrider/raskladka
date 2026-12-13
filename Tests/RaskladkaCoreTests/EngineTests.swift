@@ -152,6 +152,60 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(field.replacements.isEmpty)
     }
 
+    func testHotkeyConvertsSymbolsWithoutLetters() {
+        // «Русская» (Apple): ⇧4 — «%», в английской — «$»
+        let apple = TypingEngine(tables: [.en: .usANSI(), .ru: .russianApple()])
+        apple.detector = Shared.detector()
+        let f = FakeField(engine: apple, layout: .ru)
+        f.type(keys: "за 10%")
+        XCTAssertEqual(f.text, "за 10%")
+        XCTAssertTrue(f.hotkey())
+        XCTAssertEqual(f.text, "за 10$")
+        XCTAssertEqual(f.layout, .en)
+        XCTAssertTrue(f.hotkey())
+        XCTAssertEqual(f.text, "за 10%")
+        XCTAssertEqual(f.layout, .ru)
+    }
+
+    func testHotkeyConvertsSymbolsWithTrailingSpace() {
+        let apple = TypingEngine(tables: [.en: .usANSI(), .ru: .russianApple()])
+        let f = FakeField(engine: apple, layout: .ru)
+        f.type(keys: "10% ")
+        XCTAssertTrue(f.hotkey())
+        XCTAssertEqual(f.text, "10$ ")
+    }
+
+    func testHotkeyConvertsOnlyQuoteAfterWord() {
+        field.switchLayout(.ru)
+        field.type(keys: "за \"")  // ⇧2 в «Русской — ПК»
+        XCTAssertTrue(field.hotkey())
+        XCTAssertEqual(field.text, "за @", "переводится только кавычка, слово «за» не трогаем")
+        XCTAssertEqual(field.layout, .en)
+    }
+
+    func testPunctuationGluedToWordStillConvertsWithWord() {
+        engine.autocorrect = false
+        field.type(keys: "ghbdtn?!")
+        XCTAssertTrue(field.hotkey())
+        XCTAssertEqual(field.text, "привет,!")
+    }
+
+    func testDigitsOnlyJustSwitchLayout() {
+        field.type(keys: "2026")
+        let r = engine.toggleWord()
+        XCTAssertEqual(r?.deleteCount, 0)
+        XCTAssertEqual(r?.switchTo, .ru)
+    }
+
+    func testBackspaceInsideSymbols() {
+        field.switchLayout(.ru)
+        field.type(keys: "10%")
+        field.backspace(3)
+        field.type(keys: "%")
+        XCTAssertTrue(field.hotkey())
+        XCTAssertEqual(field.text, "%", "в «Русской — ПК» ⇧5 — «%» и в английской тоже")
+    }
+
     func testCaseTransformOnLastWord() {
         field.switchLayout(.ru)
         engine.autocorrect = false

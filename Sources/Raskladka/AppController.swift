@@ -391,10 +391,12 @@ final class AppController {
                 return
             }
             let tables = self.sources.tables
+            let current = self.sources.currentLang()
             self.engine.reset(clean: false)
             self.selection.replaceSelection({ text in
                 switch op {
-                case .layout: return TextTransforms.convertLayout(text, tables: tables).map { ($0.0, Optional($0.1)) }
+                case .layout:
+                    return TextTransforms.convertLayout(text, tables: tables, fallback: current).map { ($0.0, Optional($0.1)) }
                 case .invertCase: return (TextTransforms.invertCase(text), nil)
                 case .translit: return (TextTransforms.translit(text), nil)
                 }

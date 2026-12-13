@@ -69,6 +69,13 @@ public final class TypingEngine {
         var auto: Bool
     }
     private(set) var last: LastWord?
+
+    // «Слово» без букв после пробела: «10%», кавычки, скобки. Его тоже можно перевести
+    // двойным ⇧ («10%» ↔ «10$» в раскладке «Русская»), автоисправление его не трогает.
+    private var symbols: [KeyStroke] = []
+    private var symbolsTrailing: [KeyStroke] = []   // пробелы после него
+    private var symbolsLayout: Lang = .en
+    private var atTokenStart = true                 // курсор после пробела / в начале
     private var context: (lang: Lang, at: Date)?
     private var recentAuto: [(codes: [UInt16], from: Lang, at: Date)] = []
 
@@ -77,7 +84,7 @@ public final class TypingEngine {
     }
 
     /// Есть ли слово, которое можно исправить горячей клавишей.
-    public var hasWord: Bool { !word.isEmpty || last != nil }
+    public var hasWord: Bool { !word.isEmpty || last != nil || !symbols.isEmpty }
 
     // MARK: - Входные события
 
@@ -86,6 +93,7 @@ public final class TypingEngine {
         guard let tL = tables[layout], let tA = tables[layout.other] else { reset(); return nil }
         let cL = tL.character(for: stroke), cA = tA.character(for: stroke)
         let letterish = (cL?.isLetter ?? false) || (cA?.isLetter ?? false)
+        trackSymbols(stroke, layout: layout, letterish: letterish)
 
         if letterish {
             if word.isEmpty {
@@ -119,6 +127,7 @@ public final class TypingEngine {
 
     /// Enter или Tab: слово заканчивается, отменить исправление после этого уже нельзя.
     public func lineBreak(_ stroke: KeyStroke) -> Replacement? {
+        clearSymbols(atStart: true)
         if word.isEmpty {
             commitLast()
             nextClean = true
@@ -131,6 +140,12 @@ public final class TypingEngine {
         if !word.isEmpty {
             word.removeLast()
             return
+        }
+        if !symbolsTrailing.isEmpty {
+            symbolsTrailing.removeLast()
+        } else if !symbols.isEmpty {
+            symbols.removeLast()
+            if symbols.isEmpty { atTokenStart = true } // стерли до места, где «слово» началось
         }
         guard var l = last else { return }
         if !l.trailing.isEmpty { l.trailing.removeLast() }
@@ -148,6 +163,7 @@ public final class TypingEngine {
     /// Курсор ушёл неизвестно куда (стрелки, клик, сочетание с ⌘, другое приложение).
     /// `clean` — можно ли считать следующее слово началом нового.
     public func reset(clean: Bool = true) {
+        clearSymbols(atStart: clean)
         if !word.isEmpty {
             last = LastWord(strokes: word, orig: wordOrig, layout: wordLayout, trailing: [], auto: wordAuto)
             word = []
@@ -173,6 +189,7 @@ public final class TypingEngine {
             context = (newL, clock())
             return rep
         }
+        if !symbols.isEmpty { return toggleSymbols() }
         guard var l = last, let tNew = tables[l.layout.other], let tOld = tables[l.layout] else { return nil }
         let newL = l.layout.other
         let all = l.strokes + l.trailing
@@ -208,6 +225,57 @@ public final class TypingEngine {
     }
 
     // MARK: - Внутреннее
+
+    private func clearSymbols(atStart: Bool) {
+        symbols = []
+        symbolsTrailing = []
+        atTokenStart = atStart
+    }
+
+    /// Учёт «слова» без букв. Начинается только после пробела (или с начала строки), чтобы
+    /// «ghbdtn?!» по-прежнему переводилось вместе со знаками.
+    private func trackSymbols(_ stroke: KeyStroke, layout: Lang, letterish: Bool) {
+        if letterish {
+            clearSymbols(atStart: false)
+        } else if stroke.keyCode == 49 { // пробел
+            if !symbols.isEmpty, symbolsTrailing.count < 3 {
+                symbolsTrailing.append(stroke)
+            } else {
+                symbols = []
+                symbolsTrailing = []
+            }
+            atTokenStart = true
+        } else if !word.isEmpty {
+            clearSymbols(atStart: false) // знак сразу после слова — часть слова
+        } else {
+            if !symbolsTrailing.isEmpty {
+                symbols = [] // после пробела — новое «слово»
+                symbolsTrailing = []
+            }
+            if atTokenStart || !symbols.isEmpty {
+                symbols.append(stroke)
+                symbolsLayout = layout
+            }
+            atTokenStart = false
+        }
+    }
+
+    /// Двойной ⇧ на «слове» без букв: те же клавиши в другой раскладке.
+    private func toggleSymbols() -> Replacement? {
+        let newL = symbolsLayout.other
+        guard let tNew = tables[newL], let tOld = tables[symbolsLayout] else { return nil }
+        let all = symbols + symbolsTrailing
+        let old = tOld.renderStrict(all, fallback: tNew)
+        let text = tNew.renderStrict(all, fallback: tOld)
+        symbolsLayout = newL
+        context = (newL, clock())
+        // цифры одинаковы в обеих раскладках — просто переключаем раскладку
+        if text == old {
+            return Replacement(deleteCount: 0, text: "", keyCodes: [], switchTo: newL, trigger: .none, reason: .manual)
+        }
+        return Replacement(deleteCount: all.count, text: text, keyCodes: all.map(\.keyCode),
+                           switchTo: newL, trigger: .none, reason: .manual)
+    }
 
     private var currentContext: Lang? {
         guard let c = context, clock().timeIntervalSince(c.at) < contextLifetime else { return nil }

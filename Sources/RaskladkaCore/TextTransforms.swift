@@ -14,10 +14,27 @@ public enum TextTransforms {
         return cyr > lat ? .ru : .en
     }
 
+    /// В какой раскладке набран текст без букв («10$», «№5»): по знакам, которые есть
+    /// только в одной из раскладок. nil — все знаки есть в обеих («10%», «"»).
+    public static func symbolSource(_ s: String, tables: [Lang: LayoutTable]) -> Lang? {
+        guard let ru = tables[.ru], let en = tables[.en] else { return nil }
+        var onlyRu = 0, onlyEn = 0
+        for ch in s {
+            let inRu = ru.stroke(for: ch) != nil, inEn = en.stroke(for: ch) != nil
+            if inRu && !inEn { onlyRu += 1 } else if inEn && !inRu { onlyEn += 1 }
+        }
+        if onlyRu == onlyEn { return nil }
+        return onlyRu > onlyEn ? .ru : .en
+    }
+
     /// Перевод текста в другую раскладку («ghbdtn» ↔ «привет»).
-    /// Направление — по преобладающему алфавиту. Возвращает текст и раскладку результата.
-    public static func convertLayout(_ s: String, tables: [Lang: LayoutTable], from: Lang? = nil) -> (String, Lang)? {
-        guard let src = from ?? dominantScript(s), let tFrom = tables[src], let tTo = tables[src.other] else { return nil }
+    /// Направление — по преобладающему алфавиту; в тексте без букв — по знакам, которые есть
+    /// только в одной раскладке, иначе — `fallback` (обычно текущая раскладка).
+    /// Возвращает текст и раскладку результата.
+    public static func convertLayout(_ s: String, tables: [Lang: LayoutTable], from: Lang? = nil,
+                                     fallback: Lang? = nil) -> (String, Lang)? {
+        guard let src = from ?? dominantScript(s) ?? symbolSource(s, tables: tables) ?? fallback,
+              let tFrom = tables[src], let tTo = tables[src.other] else { return nil }
         var out = ""
         for ch in s {
             if let st = tFrom.stroke(for: ch), let c = tTo.character(for: st) {
