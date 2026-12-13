@@ -11,18 +11,61 @@ final class SelectionService {
         self.poster = poster
     }
 
-    /// Есть ли выделенный текст в активном поле. nil — программа не сообщает
-    /// (часть Electron-приложений), тогда узнать можно только через буфер обмена.
-    func hasSelectedText() -> Bool? {
-        let system = AXUIElementCreateSystemWide()
+    private let system: AXUIElement = {
+        let s = AXUIElementCreateSystemWide()
+        // запросы идут из перехватчика клавиатуры — зависшая программа не должна его тормозить
+        AXUIElementSetMessagingTimeout(s, 0.1)
+        return s
+    }()
+
+    /// Поле ввода, в котором сейчас курсор (в любой программе).
+    private func focusedElement() -> AXUIElement? {
         var focused: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        let element = focused as! AXUIElement // тип проверен выше
+        return (focused as! AXUIElement) // тип проверен выше
+    }
+
+    /// Есть ли выделенный текст в активном поле. nil — программа не сообщает
+    /// (часть Electron-приложений), тогда узнать можно только через буфер обмена.
+    func hasSelectedText() -> Bool? {
+        guard let element = focusedElement() else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
               let text = value as? String else { return nil }
         return !text.isEmpty
+    }
+
+    /// Подсказка-автодополнение за курсором (Spotlight, адресная строка браузера, адрес в Почте):
+    /// программа дописывает вариант после набранного и выделяет его до конца поля. Первый ⌫
+    /// стирает подсказку, а не букву, — его надо нажать на один раз больше.
+    /// Возвращает выделенную длину до конца поля (0 — подсказки нет) и программу; nil — поле не сообщает.
+    func inlineCompletion() -> (length: Int, app: String?)? {
+        guard let element = focusedElement() else { return nil }
+        var pid: pid_t = 0
+        let app = AXUIElementGetPid(element, &pid) == .success
+            ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier : nil
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+              let rangeRef, CFGetTypeID(rangeRef) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(rangeRef as! AXValue, .cfRange, &range) else { return nil } // тип проверен выше
+        guard range.length > 0 else { return (0, app) }
+        // только выделение, которое доходит до конца текста, — так выглядит подсказка
+        var total: Int?
+        var countRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &countRef) == .success,
+           let n = countRef as? Int {
+            total = n
+        } else {
+            var valueRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
+               let text = valueRef as? String {
+                total = (text as NSString).length
+            }
+        }
+        guard let total else { return nil }
+        return (range.location + range.length == total ? range.length : 0, app)
     }
 
     /// Заменить выделенный текст результатом `transform` (nil — оставить как есть).

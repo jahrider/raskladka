@@ -1,6 +1,13 @@
 import AppKit
 import Carbon
+import OSLog
 import RaskladkaCore
+
+/// Журнал для разбора проблем (без набранного текста):
+/// `log show --last 10m --predicate 'subsystem == "com.jahrider.raskladka"'`
+enum Log {
+    static let replace = Logger(subsystem: "com.jahrider.raskladka", category: "replace")
+}
 
 /// Связывает всё вместе: перехват клавиатуры → движок → печать исправлений.
 final class AppController {
@@ -316,7 +323,15 @@ final class AppController {
     private func perform(_ r: Replacement, trigger: CGEvent?) -> Bool {
         // сначала раскладка: программы, которые смотрят на код клавиши, увидят уже новую
         if let l = r.switchTo { sources.select(l) }
-        poster.backspace(r.deleteCount)
+        var deleteCount = r.deleteCount
+        if deleteCount > 0 {
+            let completion = selection.inlineCompletion()
+            if let completion, completion.length > 0 { deleteCount += 1 }
+            let hint = completion.map { String($0.length) } ?? "неизвестно"
+            let app = completion?.app ?? "?"
+            Log.replace.notice("стереть \(r.deleteCount, privacy: .public), подсказка за курсором: \(hint, privacy: .public), программа: \(app, privacy: .public)")
+        }
+        poster.backspace(deleteCount)
         poster.type(r.text, keyCodes: r.keyCodes)
         switch r.trigger {
         case .none, .swallow:
