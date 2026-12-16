@@ -206,6 +206,45 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(field.text, "%", "в «Русской — ПК» ⇧5 — «%» и в английской тоже")
     }
 
+    func testSingleLetterFixedWithNextRussianWord() {
+        // перед «D» английский контекст — сама по себе буква не исправляется
+        field.type(keys: "ok D ")
+        XCTAssertEqual(field.text, "ok D ")
+        // следующее слово исправилось на русское — буква исправляется вместе с ним
+        field.type(keys: "xtv ")
+        XCTAssertEqual(field.text, "ok В чем ")
+        XCTAssertEqual(field.layout, .ru)
+    }
+
+    func testSingleLetterFixedWithEarlyCorrection() {
+        field.type(keys: "ok D jnkbx")
+        XCTAssertEqual(field.text, "ok В отлич")
+        field.type(keys: "bt ", as: .en)   // те же клавиши, раскладка уже русская
+        XCTAssertEqual(field.text, "ok В отличие ")
+    }
+
+    func testSingleLetterFixedAfterManualSwitch() {
+        field.type(keys: "ok D ")
+        field.switchLayout(.ru)        // раскладку переключили сами и набрали слово правильно
+        field.type(keys: "чем ")
+        XCTAssertEqual(field.text, "ok В чем ")
+    }
+
+    func testSingleLetterKeptWhenItIsAWord() {
+        field.type(keys: "ok a ")
+        field.switchLayout(.ru)
+        field.type(keys: "чем ")
+        XCTAssertEqual(field.text, "ok a чем ", "«a» — слово в английском, не трогаем")
+        field.switchLayout(.en)
+        field.type(keys: "plan b ")
+        XCTAssertEqual(field.text, "ok a чем plan b ")
+    }
+
+    func testSingleLetterKeptBeforeEnglishWord() {
+        field.type(keys: "ok D test ")
+        XCTAssertEqual(field.text, "ok D test ")
+    }
+
     func testCaseTransformOnLastWord() {
         field.switchLayout(.ru)
         engine.autocorrect = false
@@ -269,6 +308,10 @@ final class ModifierGestureTests: XCTestCase {
         XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .commandSides), .select(.en))
         XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 54), .commandSides), .select(.ru))
         XCTAssertNil(ModifierTapDetector.layoutSwitch(.doubleTap(.command), .commandSides))
+        // левый ⌥ (по умолчанию) — только левой клавишей
+        XCTAssertEqual(ModifierTapDetector.layoutSwitch(.tap(keyCode: 58), .leftOption), .toggle)
+        XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 61), .leftOption))
+        XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .leftOption))
         // ⇧ и выключенный жест ⌘ не трогают
         XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 56), .anyCommand))
         XCTAssertNil(ModifierTapDetector.layoutSwitch(.tap(keyCode: 55), .off))

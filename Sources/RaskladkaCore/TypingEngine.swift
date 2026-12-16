@@ -76,6 +76,12 @@ public final class TypingEngine {
     private var symbolsTrailing: [KeyStroke] = []   // пробелы после него
     private var symbolsLayout: Lang = .en
     private var atTokenStart = true                 // курсор после пробела / в начале
+
+    /// Однобуквенное слово прямо перед текущим (через один пробел), оставленное как есть:
+    /// «D» в «D xtv». Если текущее слово окажется словом другого языка, букву переведём
+    /// вместе с ним («В чем»): сама по себе одна буква — слишком слабая улика.
+    private struct SingleBefore { let stroke: KeyStroke; let layout: Lang }
+    private var singleBefore: SingleBefore?
     private var context: (lang: Lang, at: Date)?
     private var recentAuto: [(codes: [UInt16], from: Lang, at: Date)] = []
 
@@ -97,6 +103,11 @@ public final class TypingEngine {
 
         if letterish {
             if word.isEmpty {
+                singleBefore = nil
+                if let l = last, l.strokes.count == 1, l.trailing.count == 1, l.trailing[0].keyCode == 49,
+                   !l.auto, l.layout == l.orig {
+                    singleBefore = SingleBefore(stroke: l.strokes[0], layout: l.layout)
+                }
                 commitLast()
                 wordOrig = layout; wordLayout = layout
                 wordClean = nextClean; wordMixed = false; wordAuto = false; wordManual = false
@@ -141,6 +152,7 @@ public final class TypingEngine {
             word.removeLast()
             return
         }
+        singleBefore = nil // стирают уже не текущее слово — что перед курсором, неизвестно
         if !symbolsTrailing.isEmpty {
             symbolsTrailing.removeLast()
         } else if !symbols.isEmpty {
@@ -164,6 +176,7 @@ public final class TypingEngine {
     /// `clean` — можно ли считать следующее слово началом нового.
     public func reset(clean: Bool = true) {
         clearSymbols(atStart: clean)
+        singleBefore = nil
         if !word.isEmpty {
             last = LastWord(strokes: word, orig: wordOrig, layout: wordLayout, trailing: [], auto: wordAuto)
             word = []
@@ -308,8 +321,33 @@ public final class TypingEngine {
         wordLayout = layout.other
         context = (layout.other, clock())
         // текущая клавиша ещё не на экране: стираем всё, кроме неё, и печатаем слово целиком
-        return Replacement(deleteCount: word.count - 1, text: alt, keyCodes: word.map(\.keyCode),
-                           switchTo: layout.other, trigger: .swallow, reason: .early)
+        var rep = Replacement(deleteCount: word.count - 1, text: alt, keyCodes: word.map(\.keyCode),
+                              switchTo: layout.other, trigger: .swallow, reason: .early)
+        prependSingleFix(to: &rep, target: layout.other)
+        return rep
+    }
+
+    /// «D» перед словом языка `target`, набранная в другой раскладке, — это «В».
+    /// Только если в своей раскладке буква словом не бывает («a», «I» не трогаем),
+    /// а в `target` бывает («в», «с», «я», «a»…), и её не запрещали исправлять.
+    private func singleFix(target: Lang) -> (char: Character, stroke: KeyStroke)? {
+        guard let s = singleBefore, s.layout == target.other, autocorrect,
+              let det = detector, det.config.singleLetters,
+              let own = tables[s.layout]?.character(for: s.stroke),
+              let alt = tables[target]?.character(for: s.stroke),
+              det.models[target]?.contains(String(alt)) == true,
+              det.models[s.layout]?.contains(String(own)) != true else { return nil }
+        if let learning, learning.isNever(String(own), s.layout) { return nil }
+        return (alt, s.stroke)
+    }
+
+    /// Добавить к замене текущего слова перевод однобуквенного слова перед ним.
+    private func prependSingleFix(to rep: inout Replacement, target: Lang) {
+        defer { singleBefore = nil }
+        guard let fix = singleFix(target: target) else { return }
+        rep.deleteCount += 2 // буква и пробел
+        rep.text = String(fix.char) + " " + rep.text
+        rep.keyCodes = [fix.stroke.keyCode, 49] + rep.keyCodes
     }
 
     private func finishWord(boundary: KeyStroke, soft: Bool, final: Bool) -> Replacement? {
@@ -345,7 +383,15 @@ public final class TypingEngine {
                     if let lang = d.language { context = (lang, clock()) }
                     if d.convert {
                         rep = makeReplacement(to: L.other, boundary: boundary, reason: .auto)
+                        if rep != nil { prependSingleFix(to: &rep!, target: L.other) }
                         autoApplied = true
+                    } else if d.language == L, singleFix(target: L) != nil {
+                        // слово набрано правильно (раскладку переключили вручную), а буква перед ним — нет
+                        var r = Replacement(deleteCount: word.count, text: tL.renderStrict(word, fallback: tA),
+                                            keyCodes: word.map(\.keyCode), switchTo: nil, trigger: .repost,
+                                            reason: .auto)
+                        prependSingleFix(to: &r, target: L)
+                        rep = r
                     }
                 }
             }
@@ -357,6 +403,7 @@ public final class TypingEngine {
             if recentAuto.count > 20 { recentAuto.removeFirst() }
         }
 
+        singleBefore = nil
         let finished = LastWord(strokes: word, orig: wordOrig, layout: wordLayout,
                                 trailing: [boundary], auto: autoApplied)
         word = []

@@ -2,10 +2,43 @@ import AppKit
 import ApplicationServices
 import RaskladkaCore
 
+/// Чем закончилась попытка заменить выделенный текст.
+enum SelectionOutcome {
+    /// ⌘C ничего не скопировал — выделения не было.
+    case nothingCopied
+    /// Скопировал, но менять нечего.
+    case unchanged
+    /// Заменили; раскладка результата, если её надо включить.
+    case replaced(Lang?)
+}
+
 /// Работа с выделенным текстом в любой программе: ⌘C → преобразование → ⌘V,
 /// после чего прежнее содержимое буфера обмена возвращается на место.
 final class SelectionService {
     private let poster: EventPoster
+    private var accessibilityEnabled: Set<pid_t> = []
+
+    /// Редакторы кода, которые по ⌘C без выделения копируют всю строку: в них проверять
+    /// выделение через буфер обмена нельзя.
+    static func copiesLineWithoutSelection(_ bundleID: String?) -> Bool {
+        guard let id = bundleID else { return false }
+        let editors: Set<String> = [
+            "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",
+            "com.exafunction.windsurf", "dev.zed.Zed", "com.sublimetext.3", "com.sublimetext.4",
+            "com.google.android.studio",
+        ]
+        return editors.contains(id) || id.hasPrefix("com.jetbrains.")
+    }
+
+    /// Программы на Electron (Claude, Slack, Discord, Notion…) отдают дерево доступности —
+    /// а с ним и выделенный текст — только если их об этом попросить. Возвращает true, если
+    /// попросили сейчас впервые (ответ появится через долю секунды).
+    func enableAccessibility(pid: pid_t) -> Bool {
+        guard !accessibilityEnabled.contains(pid) else { return false }
+        accessibilityEnabled.insert(pid)
+        let app = AXUIElementCreateApplication(pid)
+        return AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success
+    }
 
     init(poster: EventPoster) {
         self.poster = poster
@@ -69,26 +102,26 @@ final class SelectionService {
     }
 
     /// Заменить выделенный текст результатом `transform` (nil — оставить как есть).
-    /// `completion` получает раскладку результата, если её надо включить.
-    func replaceSelection(_ transform: @escaping (String) -> (String, Lang?)?, completion: @escaping (Lang?) -> Void) {
+    func replaceSelection(_ transform: @escaping (String) -> (String, Lang?)?,
+                          completion: @escaping (SelectionOutcome) -> Void) {
         let pb = NSPasteboard.general
         let saved = snapshot(pb)
         let before = pb.changeCount
         poster.press(8, flags: .maskCommand) // ⌘C
         waitFor({ pb.changeCount != before }, timeout: 0.6) { [weak self] copied in
             guard let self else { return }
-            guard copied else { completion(nil); return }
+            guard copied else { completion(.nothingCopied); return }
             guard let text = pb.string(forType: .string), !text.isEmpty,
                   let (out, lang) = transform(text), out != text else {
                 self.restore(saved, to: pb)
-                completion(nil)
+                completion(.unchanged)
                 return
             }
             pb.clearContents()
             pb.setString(out, forType: .string)
             let ours = pb.changeCount
             self.poster.press(9, flags: .maskCommand) // ⌘V
-            completion(lang)
+            completion(.replaced(lang))
             // вернуть буфер обмена, когда программа уже вставила текст
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                 if pb.changeCount == ours { self.restore(saved, to: pb) }

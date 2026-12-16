@@ -354,11 +354,40 @@ final class AppController {
                 self.perform(r, trigger: nil)
                 return
             }
-            if self.selection.hasSelectedText() == true {
-                self.runSelectionOp(.layout)
-                return
+            self.withSelectionState { [weak self] hasSelection in
+                guard let self else { return }
+                switch hasSelection {
+                case true?:
+                    self.convertSelection(.layout) {}
+                case false?:
+                    self.switchLayout()
+                case nil:
+                    // программа не говорит, выделено ли что-то, — проверяем через буфер обмена:
+                    // ничего не скопировалось — значит, выделения нет и надо просто переключить раскладку
+                    if SelectionService.copiesLineWithoutSelection(self.frontmostBundleID) {
+                        self.switchLayout()
+                    } else {
+                        self.convertSelection(.layout) { [weak self] in self?.switchLayout() }
+                    }
+                }
             }
-            self.switchLayout()
+        }
+    }
+
+    /// Есть ли выделенный текст в активном поле (nil — программа не сообщает).
+    /// Electron-программам сначала включаем доступность и спрашиваем ещё раз.
+    private func withSelectionState(_ body: @escaping (Bool?) -> Void) {
+        if let state = selection.hasSelectedText() {
+            body(state)
+            return
+        }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              selection.enableAccessibility(pid: app.processIdentifier) else {
+            body(nil)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            body(self?.selection.hasSelectedText())
         }
     }
 
@@ -371,39 +400,53 @@ final class AppController {
 
     func runSelectionOp(_ op: SelectionOp) {
         waitForModifiersReleased { [weak self] in
-            guard let self else { return }
-            let hasSelection = self.selection.hasSelectedText()
-            // ничего не выделено — работаем с последним набранным словом
-            if hasSelection != true, self.engine.hasWord {
-                let r: Replacement?
-                switch op {
-                case .layout: r = self.engine.toggleWord()
-                case .invertCase: r = self.engine.transformWord(TextTransforms.invertCase)
-                case .translit: r = self.engine.transformWord(TextTransforms.translit)
-                }
-                if let r {
-                    self.perform(r, trigger: nil)
-                    return
-                }
+            self?.withSelectionState { [weak self] hasSelection in
+                self?.runSelectionOp(op, hasSelection: hasSelection)
             }
-            if hasSelection == false {
-                NSSound.beep()
+        }
+    }
+
+    private func runSelectionOp(_ op: SelectionOp, hasSelection: Bool?) {
+        // ничего не выделено — работаем с последним набранным словом
+        if hasSelection != true, engine.hasWord {
+            let r: Replacement?
+            switch op {
+            case .layout: r = engine.toggleWord()
+            case .invertCase: r = engine.transformWord(TextTransforms.invertCase)
+            case .translit: r = engine.transformWord(TextTransforms.translit)
+            }
+            if let r {
+                perform(r, trigger: nil)
                 return
             }
-            let tables = self.sources.tables
-            let current = self.sources.currentLang()
-            self.engine.reset(clean: false)
-            self.selection.replaceSelection({ text in
-                switch op {
-                case .layout:
-                    return TextTransforms.convertLayout(text, tables: tables, fallback: current).map { ($0.0, Optional($0.1)) }
-                case .invertCase: return (TextTransforms.invertCase(text), nil)
-                case .translit: return (TextTransforms.translit(text), nil)
-                }
-            }, completion: { [weak self] lang in
-                if let lang { self?.sources.select(lang) }
-            })
         }
+        if hasSelection == false
+            || (hasSelection == nil && SelectionService.copiesLineWithoutSelection(frontmostBundleID)) {
+            NSSound.beep()
+            return
+        }
+        convertSelection(op) { NSSound.beep() }
+    }
+
+    /// Заменить выделенный текст через буфер обмена. `ifNothingCopied` — выделения не оказалось.
+    private func convertSelection(_ op: SelectionOp, ifNothingCopied: @escaping () -> Void) {
+        let tables = sources.tables
+        let current = sources.currentLang()
+        engine.reset(clean: false)
+        selection.replaceSelection({ text in
+            switch op {
+            case .layout:
+                return TextTransforms.convertLayout(text, tables: tables, fallback: current).map { ($0.0, Optional($0.1)) }
+            case .invertCase: return (TextTransforms.invertCase(text), nil)
+            case .translit: return (TextTransforms.translit(text), nil)
+            }
+        }, completion: { [weak self] outcome in
+            switch outcome {
+            case .nothingCopied: ifNothingCopied()
+            case .unchanged: break
+            case .replaced(let lang): if let lang { self?.sources.select(lang) }
+            }
+        })
     }
 
     /// Дождаться, пока пользователь отпустит модификаторы (иначе ⌘C/⌘V и

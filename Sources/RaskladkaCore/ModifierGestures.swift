@@ -21,7 +21,7 @@ public enum ModifierGesture: String, CaseIterable, Codable, Sendable {
     case off
     case doubleShift, doubleOption, doubleControl, doubleCommand
     case singleShift, rightOption, rightCommand
-    case anyCommand, leftCommand
+    case anyCommand, leftCommand, leftOption
     /// Левый ⌘ — английская, правый ⌘ — русская (только для переключения раскладки).
     case commandSides
 
@@ -37,6 +37,7 @@ public enum ModifierGesture: String, CaseIterable, Codable, Sendable {
         case .rightCommand: return "Правый ⌘ Command"
         case .anyCommand: return "⌘ Command (левый или правый)"
         case .leftCommand: return "Левый ⌘ Command"
+        case .leftOption: return "Левый ⌥ Option"
         case .commandSides: return "Левый ⌘ — английская, правый ⌘ — русская"
         }
     }
@@ -139,6 +140,7 @@ public final class ModifierTapDetector {
         case (.tap(let code), .rightOption): return code == 61
         case (.tap(let code), .rightCommand): return code == 54
         case (.tap(let code), .leftCommand): return code == 55
+        case (.tap(let code), .leftOption): return code == 58
         case (.tap(let code), .anyCommand), (.tap(let code), .commandSides): return code == 54 || code == 55
         default: return false
         }

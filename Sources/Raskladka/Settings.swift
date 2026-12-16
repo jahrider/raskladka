@@ -33,17 +33,23 @@ final class SettingsStore: ObservableObject {
             "earlyCorrection": true,
             "singleLetters": true,
             "convertGesture": ModifierGesture.doubleShift.rawValue,
-            "switchGesture": ModifierGesture.anyCommand.rawValue,
+            "switchGesture": ModifierGesture.leftOption.rawValue,
             "bothShiftsToggle": true,
             "selectionHotkeys": true,
             "learningThreshold": 2,
             "excludedApps": Self.defaultExcludedApps,
         ])
+        // 1.0.8: по просьбе владельца раскладка переключается коротким нажатием левого ⌥
+        // (было: любой ⌘). Ставим один раз; дальше выбор в настройках сохраняется.
+        if d.integer(forKey: "settingsVersion") < 2 {
+            d.set(ModifierGesture.leftOption.rawValue, forKey: "switchGesture")
+            d.set(2, forKey: "settingsVersion")
+        }
         autocorrect = d.bool(forKey: "autocorrect")
         earlyCorrection = d.bool(forKey: "earlyCorrection")
         singleLetters = d.bool(forKey: "singleLetters")
         convertGesture = ModifierGesture(rawValue: d.string(forKey: "convertGesture") ?? "") ?? .doubleShift
-        switchGesture = ModifierGesture(rawValue: d.string(forKey: "switchGesture") ?? "") ?? .anyCommand
+        switchGesture = ModifierGesture(rawValue: d.string(forKey: "switchGesture") ?? "") ?? .leftOption
         bothShiftsToggle = d.bool(forKey: "bothShiftsToggle")
         selectionHotkeys = d.bool(forKey: "selectionHotkeys")
         learningThreshold = max(1, d.integer(forKey: "learningThreshold"))
