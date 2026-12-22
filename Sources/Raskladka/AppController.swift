@@ -31,6 +31,8 @@ final class AppController {
     private var pendingSwitch: (work: DispatchWorkItem, action: LayoutSwitch)?
     private var activityAtModifierDown: UInt64 = 0
     private var secureTimer: Timer?
+    /// Что набрано прямо перед курсором — чтобы в терминале дойти до выделенного стрелками.
+    private var line = LineBuffer()
     /// Кто держит «защищённый ввод» (nil — никто). Пока держит, клавиши не видны.
     private(set) var secureInputOwner: String?
     private(set) var secureInputOn = false
@@ -203,6 +205,7 @@ final class AppController {
         frontmostBundleID = app.bundleIdentifier
         frontmostName = app.localizedName
         engine.reset(clean: true)
+        line.clear()
         gestures.interrupt()
         applySettings()
     }
@@ -233,6 +236,8 @@ final class AppController {
             gestures.interrupt()
             flushPendingSwitch()
             engine.reset(clean: true)
+            // в терминале щелчок только выделяет, текстовый курсор остаётся где был
+            if !SelectionService.isTerminal(frontmostBundleID) { line.clear() }
             return true
         }
     }
@@ -253,28 +258,35 @@ final class AppController {
             return false
         }
         if cmd || ctrl || opt {
+            if !(cmd && !ctrl && !opt && code == 8) { line.clear() } // ⌘C текст не меняет
             shortcut(code, command: cmd, control: ctrl, option: opt)
             return true
         }
         switch code {
         case 51: // Backspace
             engine.backspace()
+            line.delete(1)
             return true
         case 36, 76, 48: // Return, Enter на цифровом блоке, Tab
+            defer { line.clear() } // новая строка или дополнение по Tab — что перед курсором, неизвестно
             if let r = engine.lineBreak(KeyStroke(code)) { return perform(r, trigger: e) }
             return true
         case 0...50:
             break
         default: // стрелки, Home/End, Esc, F-клавиши, цифровой блок
             engine.reset(clean: false)
+            line.clear()
             return true
         }
         guard let lang = sources.currentLang() else {
             engine.reset(clean: false)
+            line.clear()
             return true
         }
         let stroke = KeyStroke(code, shift: flags.contains(.maskShift), caps: flags.contains(.maskAlphaShift))
-        if let r = engine.type(stroke, layout: lang) { return perform(r, trigger: e) }
+        let typed = sources.tables[lang]?.character(for: stroke).map(String.init)
+        if let r = engine.type(stroke, layout: lang) { return perform(r, trigger: e, typed: typed) }
+        if let typed { line.append(typed) } else { line.clear() }
         return true
     }
 
@@ -386,7 +398,8 @@ final class AppController {
 
     /// Выполнить замену. Возвращает, пропускать ли исходное событие.
     @discardableResult
-    private func perform(_ r: Replacement, trigger: CGEvent?) -> Bool {
+    private func perform(_ r: Replacement, trigger: CGEvent?, typed: String? = nil) -> Bool {
+        line.apply(r, typed: typed)
         // сначала раскладка: программы, которые смотрят на код клавиши, увидят уже новую
         if let l = r.switchTo { sources.select(l) }
         var deleteCount = r.deleteCount
@@ -497,16 +510,16 @@ final class AppController {
 
     /// Заменить выделенный текст через буфер обмена. `ifNothingCopied` — выделения не оказалось.
     private func convertSelection(_ op: SelectionOp, ifNothingCopied: @escaping () -> Void) {
+        if SelectionService.isTerminal(frontmostBundleID) {
+            convertSelectionInTerminal(op, ifNothingCopied: ifNothingCopied)
+            return
+        }
         let tables = sources.tables
         let current = sources.currentLang()
         engine.reset(clean: false)
+        line.clear()
         selection.replaceSelection({ text in
-            switch op {
-            case .layout:
-                return TextTransforms.convertLayout(text, tables: tables, fallback: current).map { ($0.0, Optional($0.1)) }
-            case .invertCase: return (TextTransforms.invertCase(text), nil)
-            case .translit: return (TextTransforms.translit(text), nil)
-            }
+            Self.transform(op, text, tables: tables, current: current)
         }, completion: { [weak self] outcome in
             switch outcome {
             case .nothingCopied: ifNothingCopied()
@@ -514,6 +527,48 @@ final class AppController {
             case .replaced(let lang): if let lang { self?.sources.select(lang) }
             }
         })
+    }
+
+    private static func transform(_ op: SelectionOp, _ text: String, tables: [Lang: LayoutTable],
+                                  current: Lang?) -> (String, Lang?)? {
+        switch op {
+        case .layout:
+            return TextTransforms.convertLayout(text, tables: tables, fallback: current).map { ($0.0, Optional($0.1)) }
+        case .invertCase: return (TextTransforms.invertCase(text), nil)
+        case .translit: return (TextTransforms.translit(text), nil)
+        }
+    }
+
+    /// Стрелки с теми же флагами, что у настоящей клавиатуры.
+    private static let arrowFlags: CGEventFlags = [.maskNumericPad, .maskSecondaryFn]
+
+    /// Терминал: вставка ушла бы туда, где курсор, а не вместо выделенного. Ищем выделенное
+    /// среди набранного перед курсором, доходим до него стрелками ←, стираем, печатаем
+    /// исправленное и возвращаем курсор стрелками →.
+    private func convertSelectionInTerminal(_ op: SelectionOp, ifNothingCopied: @escaping () -> Void) {
+        let tables = sources.tables
+        let current = sources.currentLang()
+        engine.reset(clean: false)
+        selection.copySelection { [weak self] copied in
+            guard let self else { return }
+            guard let copied else { ifNothingCopied(); return }
+            guard let range = self.line.locate(copied) else {
+                // выделено то, чего мы не видели набранным (вывод программы, история, вставка)
+                Log.replace.notice("терминал: выделенного нет среди набранного перед курсором, заменить нельзя")
+                NSSound.beep()
+                return
+            }
+            let part = String(self.line.text[range])
+            guard let (out, lang) = Self.transform(op, part, tables: tables, current: current), out != part else { return }
+            let after = self.line.text.count - range.upperBound
+            if let lang { self.sources.select(lang) }
+            for _ in 0..<after { self.poster.press(123, flags: Self.arrowFlags) }
+            self.poster.backspace(part.count)
+            self.poster.type(out)
+            for _ in 0..<after { self.poster.press(124, flags: Self.arrowFlags) }
+            self.line.replace(range, with: out)
+            Log.replace.notice("терминал: выделенное заменено, \(part.count, privacy: .public) симв., стрелок \(after, privacy: .public)")
+        }
     }
 
     /// Дождаться, пока пользователь отпустит модификаторы (иначе ⌘C/⌘V и

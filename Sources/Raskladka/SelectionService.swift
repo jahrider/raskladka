@@ -30,6 +30,17 @@ final class SelectionService {
         return editors.contains(id) || id.hasPrefix("com.jetbrains.")
     }
 
+    /// Терминалы: выделение мышью в них — не текстовый курсор, ⌘V печатает туда, где курсор,
+    /// а не вместо выделенного. Warp сюда не входит: его строка ввода — обычный редактор.
+    static func isTerminal(_ bundleID: String?) -> Bool {
+        guard let id = bundleID else { return false }
+        let terminals: Set<String> = [
+            "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "org.alacritty",
+            "io.alacritty", "net.kovidgoyal.kitty", "com.github.wez.wezterm", "co.zeit.hyper", "org.tabby",
+        ]
+        return terminals.contains(id)
+    }
+
     /// Программы на Electron (Claude, Slack, Discord, Notion…) отдают дерево доступности —
     /// а с ним и выделенный текст — только если их об этом попросить. Возвращает true, если
     /// попросили сейчас впервые (ответ появится через долю секунды).
@@ -126,6 +137,22 @@ final class SelectionService {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                 if pb.changeCount == ours { self.restore(saved, to: pb) }
             }
+        }
+    }
+
+    /// Скопировать выделенное (⌘C) и сразу вернуть буфер обмена как было.
+    /// nil — ничего не скопировалось или скопировалась пустота.
+    func copySelection(completion: @escaping (String?) -> Void) {
+        let pb = NSPasteboard.general
+        let saved = snapshot(pb)
+        let before = pb.changeCount
+        poster.press(8, flags: .maskCommand) // ⌘C
+        waitFor({ pb.changeCount != before }, timeout: 0.6) { [weak self] copied in
+            guard let self else { return }
+            guard copied else { completion(nil); return }
+            let text = pb.string(forType: .string)
+            self.restore(saved, to: pb)
+            completion(text?.isEmpty == false ? text : nil)
         }
     }
 
