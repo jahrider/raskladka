@@ -30,6 +30,15 @@ final class AppController {
     private var permissionTimer: Timer?
     private var pendingSwitch: (work: DispatchWorkItem, action: LayoutSwitch)?
     private var activityAtModifierDown: UInt64 = 0
+    private var secureTimer: Timer?
+    /// Кто держит «защищённый ввод» (nil — никто). Пока держит, клавиши не видны.
+    private(set) var secureInputOwner: String?
+    private(set) var secureInputOn = false
+    /// Для диагностики: сколько клавиш увидели и сколько раз исправили.
+    private(set) var keysSeen = 0
+    private(set) var replacementsDone = 0
+    private(set) var lastKeyAt: Date?
+    let startedAt = Date()
 
     enum SelectionOp {
         case layout, invertCase, translit
@@ -83,6 +92,37 @@ final class AppController {
         loadDictionaries()
         ensurePermission()
         applySettings()
+        watchSecureInput()
+    }
+
+    /// Раз в пару секунд: не включила ли какая-то программа «защищённый ввод».
+    private func watchSecureInput() {
+        secureTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self?.checkSecureInput()
+        }
+        checkSecureInput()
+    }
+
+    private func checkSecureInput() {
+        let on = SecureInput.isOn
+        guard on != secureInputOn else { return }
+        secureInputOn = on
+        guard on else {
+            secureInputOwner = nil
+            Log.replace.notice("защищённый ввод выключен — клавиши снова видны")
+            statusMenu?.update()
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let owner = SecureInput.ownerName()
+            DispatchQueue.main.async {
+                guard let self, self.secureInputOn else { return }
+                self.secureInputOwner = owner
+                Log.replace.notice("защищённый ввод включил «\(owner ?? "?", privacy: .public)» — клавиши не видны")
+                self.statusMenu?.update()
+            }
+        }
+        statusMenu?.update()
     }
 
     // MARK: - Запуск
@@ -154,6 +194,7 @@ final class AppController {
         detector?.config.singleLetters = settings.singleLetters
         learning.threshold = settings.learningThreshold
         engine.autocorrect = settings.autocorrect && !settings.isExcluded(frontmostBundleID)
+        engine.slashCommands = settings.autocorrect
         statusMenu?.update()
     }
 
@@ -197,6 +238,8 @@ final class AppController {
     }
 
     private func keyDown(_ e: CGEvent) -> Bool {
+        keysSeen += 1
+        lastKeyAt = Date()
         gestures.interrupt()
         flushPendingSwitch()
         let code = UInt16(e.getIntegerValueField(.keyboardEventKeycode))
@@ -210,7 +253,7 @@ final class AppController {
             return false
         }
         if cmd || ctrl || opt {
-            engine.reset(clean: false)
+            shortcut(code, command: cmd, control: ctrl, option: opt)
             return true
         }
         switch code {
@@ -233,6 +276,29 @@ final class AppController {
         let stroke = KeyStroke(code, shift: flags.contains(.maskShift), caps: flags.contains(.maskAlphaShift))
         if let r = engine.type(stroke, layout: lang) { return perform(r, trigger: e) }
         return true
+    }
+
+    /// Сочетание с ⌘/⌃/⌥: курсор мог уйти. Иногда известно, что он в начале нового слова
+    /// (⌘A, ⌘←, ⌥⌫, вставка картинки) — тогда следующее слово проверяем как обычно.
+    private func shortcut(_ code: UInt16, command: Bool, control: Bool, option: Bool) {
+        let pb = NSPasteboard.general
+        let pastesText = command && !control && !option && code == 9 && pb.availableType(from: [.string]) != nil
+        guard pastesText else {
+            // ⌘V картинки или файла: в буфере нет текста
+            engine.reset(clean: Shortcuts.leavesWordStart(keyCode: code, command: command, control: control,
+                                                          option: option) { nil })
+            return
+        }
+        engine.reset(clean: false)
+        // сам текст читаем после того, как отпустили событие: программа, из которой
+        // копировали, может отдавать его не сразу, а перехватчик ждать не должен
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if Shortcuts.leavesWordStart(keyCode: 9, command: true, control: false, option: false,
+                                         pasted: { pb.string(forType: .string) }) {
+                self.engine.cursorAtWordStart()
+            }
+        }
     }
 
     /// Левый/правый модификатор — по «device»-битам флагов.
@@ -331,6 +397,7 @@ final class AppController {
             let app = completion?.app ?? "?"
             Log.replace.notice("стереть \(r.deleteCount, privacy: .public), подсказка за курсором: \(hint, privacy: .public), программа: \(app, privacy: .public)")
         }
+        replacementsDone += 1
         poster.backspace(deleteCount)
         poster.type(r.text, keyCodes: r.keyCodes)
         switch r.trigger {

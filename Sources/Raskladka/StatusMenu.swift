@@ -23,8 +23,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     func update() {
-        let active = controller.isMonitoring && controller.settings.autocorrect
+        let active = controller.isMonitoring && controller.settings.autocorrect && !controller.secureInputOn
         item.button?.appearsDisabled = !active
+        item.button?.toolTip = controller.secureInputOn
+            ? "Раскладка: клавиши закрыты защищённым вводом" + (controller.secureInputOwner.map { " («\($0)»)" } ?? "")
+            : "Раскладка"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -33,6 +36,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
         if !controller.hasPermission || !controller.isMonitoring {
             add("⚠︎ Нужно разрешение «Универсальный доступ»…", #selector(grantPermission))
+            menu.addItem(.separator())
+        }
+        if controller.secureInputOn {
+            let who = controller.secureInputOwner.map { "«\($0)»" } ?? "другая программа"
+            add("⚠︎ Клавиши закрыл \(who) (защищённый ввод)…", #selector(explainSecureInput))
             menu.addItem(.separator())
         }
         if !controller.layoutsReady {
@@ -71,6 +79,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         add("Выученные слова…", #selector(openLearning))
+        add("Скопировать диагностику", #selector(copyDiagnostics))
         add("Настройки…", #selector(openSettings), key: ",")
         menu.addItem(.separator())
         info("Раскладка \(AppInfo.version)")
@@ -95,6 +104,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @objc private func toggleExclusion() { controller.toggleExclusionForFrontmost() }
     @objc private func grantPermission() { controller.requestPermissionAgain() }
     @objc private func openKeyboardSettings() { Permissions.openKeyboardSettings() }
+    @objc private func explainSecureInput() { controller.explainSecureInput() }
+    @objc private func copyDiagnostics() { controller.copyDiagnostics() }
     @objc private func openLearning() { controller.showSettings(tab: .learning) }
     @objc private func openSettings() { controller.showSettings(tab: .general) }
     @objc private func quit() { NSApp.terminate(nil) }

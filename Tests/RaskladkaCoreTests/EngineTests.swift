@@ -332,3 +332,79 @@ final class ModifierGestureTests: XCTestCase {
         XCTAssertEqual(d.flagsChanged(keyCode: 54, isDown: false, othersHeld: true, time: 2.1), [])
     }
 }
+
+// MARK: - Команды после «/» и сочетания клавиш
+
+extension EngineTests {
+
+    private func appleField(layout: Lang) -> FakeField {
+        let apple = TypingEngine(tables: [.en: .usANSI(), .ru: .russianApple()])
+        apple.detector = Shared.detector()
+        return FakeField(engine: apple, layout: layout)
+    }
+
+    func testSlashCommandIsFixed() {
+        // «Русская» (Apple): «/» на той же клавише, что и в английской
+        let f = appleField(layout: .ru)
+        f.type(keys: "/exit", as: .en)
+        XCTAssertEqual(f.text, "/учше")
+        f.enter()
+        XCTAssertEqual(f.text, "/exit\n")
+        XCTAssertEqual(f.layout, .en)
+    }
+
+    func testSlashCommandIsFixedWhereAutocorrectIsOff() {
+        // терминал в исключениях: обычные слова не трогаем, а команду после «/» — исправляем
+        let f = appleField(layout: .en)
+        f.engine.autocorrect = false
+        f.engine.slashCommands = true
+        f.type(keys: "ghbdtn ")
+        XCTAssertEqual(f.text, "ghbdtn ")
+        f.switchLayout(.ru)
+        f.type(keys: "/exit", as: .en)
+        f.enter()
+        XCTAssertEqual(f.text, "ghbdtn /exit\n")
+    }
+
+    func testSlashInsideTextIsNotACommand() {
+        let f = appleField(layout: .en)
+        f.engine.autocorrect = false
+        f.engine.slashCommands = true
+        f.type(keys: "and/ghbdtn ")
+        XCTAssertEqual(f.text, "and/ghbdtn ", "«/» после слова — не начало команды")
+        XCTAssertTrue(f.replacements.isEmpty)
+    }
+
+    func testWordAfterPastedImageIsFixed() {
+        field.type(keys: "ok ")
+        engine.reset(clean: false)  // ⌘V
+        engine.cursorAtWordStart()  // вставили картинку
+        field.type(keys: "Yt gthtrk.xftn ")
+        XCTAssertEqual(field.text, "ok Не переключает ")
+    }
+
+    func testWordGluedToPastedTextIsLeftAlone() {
+        engine.reset(clean: false)  // ⌘V текста без пробела в конце
+        field.type(keys: "ntcn ")
+        XCTAssertEqual(field.text, "ntcn ")
+    }
+
+    func testShortcutsThatLeaveCursorAtWordStart() {
+        func clean(_ code: UInt16, cmd: Bool = false, ctrl: Bool = false, opt: Bool = false,
+                   pasted: String? = nil) -> Bool {
+            Shortcuts.leavesWordStart(keyCode: code, command: cmd, control: ctrl, option: opt) { pasted }
+        }
+        XCTAssertTrue(clean(9, cmd: true), "⌘V картинки")
+        XCTAssertTrue(clean(9, cmd: true, pasted: "текст "))
+        XCTAssertTrue(clean(9, cmd: true, pasted: "строка\n"))
+        XCTAssertFalse(clean(9, cmd: true, pasted: "слово"), "к вставленному слову допечатывают")
+        XCTAssertTrue(clean(0, cmd: true), "⌘A")
+        XCTAssertTrue(clean(123, cmd: true), "⌘← — начало строки")
+        XCTAssertFalse(clean(124, cmd: true), "⌘→ — конец строки, сразу после текста")
+        XCTAssertFalse(clean(8, cmd: true), "⌘C")
+        XCTAssertTrue(clean(51, opt: true), "⌥⌫")
+        XCTAssertFalse(clean(123, opt: true), "⌥← — посреди текста")
+        XCTAssertTrue(clean(0, ctrl: true), "⌃A")
+        XCTAssertFalse(clean(9, cmd: true, opt: true, pasted: "x "), "⌘⌥V — не вставка")
+    }
+}

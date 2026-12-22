@@ -1,4 +1,5 @@
 import CoreGraphics
+import OSLog
 import Foundation
 
 /// Перехват клавиатуры и мыши (CGEventTap). Требует разрешения «Универсальный доступ».
@@ -10,6 +11,11 @@ final class KeyboardMonitor {
     private var runLoopSource: CFRunLoopSource?
 
     var isRunning: Bool { tap != nil }
+    /// Включён ли перехватчик сейчас (система выключает его, если программа долго думала).
+    var isEnabled: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+    /// Сколько раз система выключала перехватчик и когда в последний раз.
+    private(set) var disabledCount = 0
+    private(set) var lastDisabled: Date?
 
     func start() -> Bool {
         if tap != nil { return true }
@@ -41,6 +47,10 @@ final class KeyboardMonitor {
     fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             // система отключает перехватчик, если он долго думал, — включаем обратно
+            disabledCount += 1
+            lastDisabled = Date()
+            let reason = type == .tapDisabledByTimeout ? "долго думал" : "ввод пользователя"
+            Log.replace.notice("система выключила перехватчик (\(reason, privacy: .public)), включаю снова")
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }

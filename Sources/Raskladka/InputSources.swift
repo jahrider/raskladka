@@ -90,6 +90,11 @@ final class InputSources {
 
     func name(of lang: Lang) -> String? { byLang[lang]?.name }
 
+    /// Идентификатор текущей раскладки (для диагностики).
+    func currentSourceID() -> String? {
+        currentSourceRef().flatMap { string($0, kTISPropertyInputSourceID) }
+    }
+
     // MARK: - TIS
 
     private func currentSourceRef() -> TISInputSource? {

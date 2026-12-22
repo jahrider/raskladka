@@ -24,6 +24,7 @@ final class SelfTest {
         }
         check(true, "словари загружены из \(dir.path)")
         print("  тип клавиатуры: \(LMGetKbdType())")
+        print("  защищённый ввод: " + (SecureInput.isOn ? "включён — \(SecureInput.ownerName() ?? "?")" : "нет"))
         let detector = Detector(ru: ru, en: en)
 
         guard let us = systemTable("com.apple.keylayout.US", .en) else { return finish() }
@@ -46,6 +47,8 @@ final class SelfTest {
             expect(tables, detector, name, keys: "hello world ", in: .en, gives: "hello world ")
             expect(tables, detector, name, keys: "привет мир ", in: .ru, gives: "привет мир ")
             expect(tables, detector, name, keys: "z ljvf rfr ltkf ", in: .en, gives: "я дома как дела ")
+            expect(tables, detector, name, keys: "Yt gthtrk.xftn ", in: .en, gives: "Не переключает ")
+            expect(tables, detector, name, keys: "/учше ", in: .ru, gives: "/exit ")
             if punctuation {
                 expect(tables, detector, name, keys: "z ljvf? rfr ltkf ", in: .en, gives: "я дома, как дела ")
             }

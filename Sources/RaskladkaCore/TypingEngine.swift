@@ -41,6 +41,9 @@ public final class TypingEngine {
     public var detector: Detector?
     public var learning: LearningStore?
     public var autocorrect = true
+    /// Исправлять слово сразу после «/» в начале («/учше» → «/exit»), даже где автоисправление
+    /// выключено (терминалы): это команда, а не текст и не пароль.
+    public var slashCommands = false
     public var clock: () -> Date = Date.init
     public var onLearn: ((LearnEvent) -> Void)?
     /// Сколько секунд помнить язык предыдущих слов.
@@ -59,7 +62,9 @@ public final class TypingEngine {
     private var wordMixed = false         // раскладку сменили посреди слова
     private var wordAuto = false          // исправлено автоматически до конца слова
     private var wordManual = false        // исправлено горячей клавишей
+    private var wordSlash = false         // начато сразу после «/» в начале: команда
     private var nextClean = true
+    private var nextSlash = false
 
     struct LastWord {
         var strokes: [KeyStroke]
@@ -99,6 +104,7 @@ public final class TypingEngine {
         guard let tL = tables[layout], let tA = tables[layout.other] else { reset(); return nil }
         let cL = tL.character(for: stroke), cA = tA.character(for: stroke)
         let letterish = (cL?.isLetter ?? false) || (cA?.isLetter ?? false)
+        let inToken = atTokenStart || !symbols.isEmpty  // знак будет началом «слова» без букв
         trackSymbols(stroke, layout: layout, letterish: letterish)
 
         if letterish {
@@ -111,12 +117,13 @@ public final class TypingEngine {
                 commitLast()
                 wordOrig = layout; wordLayout = layout
                 wordClean = nextClean; wordMixed = false; wordAuto = false; wordManual = false
+                wordSlash = nextSlash
             } else if layout != wordLayout {
                 wordMixed = true
                 wordLayout = layout
             }
             word.append(stroke)
-            nextClean = true
+            nextClean = true; nextSlash = false
             return earlyCheck(layout: layout, tL: tL, tA: tA)
         }
 
@@ -130,7 +137,10 @@ public final class TypingEngine {
             } else {
                 commitLast()
             }
-            nextClean = soft || cL.map { Self.openers.contains($0) } == true
+            // «/» в начале — команда («/exit», «/usr»): слово за ним проверяем
+            let slash = inToken && cL == "/" && symbolsTrailing.isEmpty
+            nextClean = soft || slash || cL.map { Self.openers.contains($0) } == true
+            nextSlash = slash
             return nil
         }
         return finishWord(boundary: stroke, soft: soft, final: false)
@@ -141,7 +151,7 @@ public final class TypingEngine {
         clearSymbols(atStart: true)
         if word.isEmpty {
             commitLast()
-            nextClean = true
+            nextClean = true; nextSlash = false
             return nil
         }
         return finishWord(boundary: stroke, soft: true, final: true)
@@ -166,6 +176,7 @@ public final class TypingEngine {
             word = l.strokes
             wordOrig = l.orig; wordLayout = l.layout
             wordClean = true; wordMixed = false; wordAuto = l.auto; wordManual = false
+            wordSlash = false
             last = nil
         } else {
             last = l
@@ -182,7 +193,15 @@ public final class TypingEngine {
             word = []
         }
         commitLast()
-        nextClean = clean
+        nextClean = clean; nextSlash = false
+    }
+
+    /// Уже после `reset(clean: false)` выяснилось, что курсор в начале нового слова
+    /// (вставили текст, кончающийся пробелом). Если ничего не набрали — следующее слово проверяем.
+    public func cursorAtWordStart() {
+        guard word.isEmpty, last == nil, symbols.isEmpty else { return }
+        nextClean = true
+        atTokenStart = true
     }
 
     // MARK: - Горячие клавиши
@@ -310,8 +329,11 @@ public final class TypingEngine {
         if let i = recentlyAutoConverted(strokes, from: from, prefix: false) { recentAuto.remove(at: i) }
     }
 
+    /// Можно ли исправлять текущее слово само.
+    private var autocorrectWord: Bool { autocorrect || (slashCommands && wordSlash) }
+
     private func earlyCheck(layout: Lang, tL: LayoutTable, tA: LayoutTable) -> Replacement? {
-        guard autocorrect, wordClean, !wordMixed, !wordAuto, !wordManual,
+        guard autocorrectWord, wordClean, !wordMixed, !wordAuto, !wordManual,
               let det = detector, det.config.earlyEnabled, word.count >= det.config.earlyMinLength else { return nil }
         let typed = tL.render(word), alt = tA.render(word)
         guard typed.count == word.count, alt.count == word.count else { return nil }
@@ -368,7 +390,7 @@ public final class TypingEngine {
                     context = (orig, clock())
                 }
             }
-        } else if !wordAuto, !wordManual, autocorrect, soft, wordClean, !wordMixed, let det = detector,
+        } else if !wordAuto, !wordManual, autocorrectWord, soft, wordClean, !wordMixed, let det = detector,
                   let tL = tables[L], let tA = tables[L.other] {
             let typed = tL.render(word), alt = tA.render(word)
             if typed.count == word.count, alt.count == word.count {
@@ -414,6 +436,7 @@ public final class TypingEngine {
         } else {
             nextClean = true
         }
+        nextSlash = false
         return rep
     }
 
