@@ -21,6 +21,7 @@ extension AppController {
         var keys = "клавиш увидено за \(uptime) мин: \(keysSeen)"
         if let at = lastKeyAt { keys += ", последняя \(Int(Date().timeIntervalSince(at))) с назад" }
         lines.append(keys + "; исправлений: \(replacementsDone)")
+        if let lastFix { lines.append("Последняя замена: " + lastFix) }
 
         lines.append("Защищённый ввод: " + (secureInputOn ? "ВКЛЮЧЁН — «\(secureInputOwner ?? "кем — неизвестно")»" : "нет"))
 

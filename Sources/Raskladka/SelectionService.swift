@@ -41,6 +41,22 @@ final class SelectionService {
         return terminals.contains(id)
     }
 
+    static let spotlightID = "com.apple.Spotlight"
+
+    /// Открыта ли панель Spotlight. Она не делает программу «передней», поэтому смотрим на окна
+    /// (имя владельца доступно без разрешения на запись экрана).
+    static func isSpotlightOpen() -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        return list.contains { w in
+            guard w[kCGWindowOwnerName as String] as? String == "Spotlight",
+                  let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let width = b["Width"] as? Double, let height = b["Height"] as? Double else { return false }
+            return width > 300 && height > 40 // не значок в строке меню
+        }
+    }
+
     /// Программы на Electron (Claude, Slack, Discord, Notion…) отдают дерево доступности —
     /// а с ним и выделенный текст — только если их об этом попросить. Возвращает true, если
     /// попросили сейчас впервые (ответ появится через долю секунды).

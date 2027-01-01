@@ -40,6 +40,7 @@ final class AppController {
     private(set) var keysSeen = 0
     private(set) var replacementsDone = 0
     private(set) var lastKeyAt: Date?
+    private(set) var lastFix: String?
     let startedAt = Date()
 
     enum SelectionOp {
@@ -404,11 +405,21 @@ final class AppController {
         if let l = r.switchTo { sources.select(l) }
         var deleteCount = r.deleteCount
         if deleteCount > 0 {
+            // Spotlight, адресная строка и т. п. держат за курсором подсказку, и первый ⌫ достаётся
+            // ей, а не букве. Поэтому сначала печатаем знак-заглушку: он заменяет подсказку (или
+            // гасит её), и стираем на один символ больше. Без подсказки это ничего не меняет.
             let completion = selection.inlineCompletion()
-            if let completion, completion.length > 0 { deleteCount += 1 }
+            let spotlight = completion?.app == SelectionService.spotlightID || SelectionService.isSpotlightOpen()
+            let guardSuggestion = spotlight || (completion?.length ?? 0) > 0
+            if guardSuggestion {
+                poster.type("§")
+                deleteCount += 1
+            }
             let hint = completion.map { String($0.length) } ?? "неизвестно"
             let app = completion?.app ?? "?"
-            Log.replace.notice("стереть \(r.deleteCount, privacy: .public), подсказка за курсором: \(hint, privacy: .public), программа: \(app, privacy: .public)")
+            lastFix = "стереть \(r.deleteCount), подсказка за курсором: \(hint), программа: \(app), "
+                + "Spotlight: \(spotlight ? "да" : "нет"), заглушка: \(guardSuggestion ? "да" : "нет")"
+            Log.replace.notice("\(self.lastFix ?? "", privacy: .public)")
         }
         replacementsDone += 1
         poster.backspace(deleteCount)
