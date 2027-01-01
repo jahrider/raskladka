@@ -407,4 +407,21 @@ extension EngineTests {
         XCTAssertTrue(clean(0, ctrl: true), "⌃A")
         XCTAssertFalse(clean(9, cmd: true, opt: true, pasted: "x "), "⌘⌥V — не вставка")
     }
+
+    func testWebAddressTypedInRussianLayout() {
+        let f = appleField(layout: .ru)
+        f.type(keys: "zima.spa/herbs", as: .en)
+        f.enter()
+        XCTAssertEqual(f.text, "zima.spa/herbs\n")
+        let g = appleField(layout: .ru)
+        g.type(keys: "google.com ", as: .en)
+        XCTAssertEqual(g.text, "google.com ")
+    }
+
+    func testRussianWordsAreNotAddresses() {
+        let f = appleField(layout: .ru)
+        f.type(keys: "меню/бюро ")
+        XCTAssertEqual(f.text, "меню/бюро ")
+        XCTAssertTrue(f.replacements.isEmpty)
+    }
 }

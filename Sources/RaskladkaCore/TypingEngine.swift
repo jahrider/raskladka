@@ -376,6 +376,9 @@ public final class TypingEngine {
         var rep: Replacement?
         var autoApplied = wordAuto
         let L = wordLayout
+        // «/» после адреса сайта: «яшьфюызф/» → «zima.spa/»
+        let slash = tables.values.contains { $0.character(for: boundary) == "/" }
+        var address = false
 
         if wordAuto, !wordManual, !wordMixed, let det = detector {
             // Слово исправили на лету. Если целиком в исходной раскладке это обычное
@@ -390,6 +393,12 @@ public final class TypingEngine {
                     context = (orig, clock())
                 }
             }
+        } else if !wordAuto, !wordManual, autocorrectWord, soft || slash, wordClean, !wordMixed,
+                  L == .ru, isAddress(typedAs: L) {
+            rep = makeReplacement(to: .en, boundary: boundary, reason: .auto)
+            autoApplied = rep != nil
+            address = rep != nil
+            context = (.en, clock())
         } else if !wordAuto, !wordManual, autocorrectWord, soft, wordClean, !wordMixed, let det = detector,
                   let tL = tables[L], let tA = tables[L.other] {
             let typed = tL.render(word), alt = tA.render(word)
@@ -432,12 +441,29 @@ public final class TypingEngine {
         last = finished
         if final || !soft {
             commitLast()
-            nextClean = final
+            nextClean = final || (address && slash) // дальше путь: «…/herbs»
         } else {
             nextClean = true
         }
         nextSlash = false
         return rep
+    }
+
+    private static let domainZones: Set<String> = [
+        "com", "ru", "net", "org", "spa", "io", "ai", "app", "dev", "info", "me", "co", "su", "th",
+        "uk", "de", "kz", "by", "ua", "xyz", "online", "site", "store", "shop", "pro", "biz",
+    ]
+
+    /// Набранное в другой раскладке — адрес вида «имя.зона», а в своей — не слово.
+    private func isAddress(typedAs L: Lang) -> Bool {
+        guard let det = detector, let tL = tables[L], let tA = tables[L.other] else { return false }
+        let typed = tL.render(word), alt = tA.render(word).lowercased()
+        let parts = alt.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2, let zone = parts.last, Self.domainZones.contains(String(zone)),
+              parts.allSatisfy({ p in !p.isEmpty && p.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } }),
+              parts.dropLast().contains(where: { $0.count >= 2 }) else { return false }
+        if det.models[L]?.contains(typed.lowercased()) == true { return false }
+        return learning?.isNever(typed, L) != true
     }
 
     private func makeReplacement(to newL: Lang, boundary: KeyStroke, reason: Replacement.Reason) -> Replacement? {
