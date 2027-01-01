@@ -409,7 +409,7 @@ final class AppController {
             // ей, а не букве. Поэтому сначала печатаем знак-заглушку: он заменяет подсказку (или
             // гасит её), и стираем на один символ больше. Без подсказки это ничего не меняет.
             let completion = selection.inlineCompletion()
-            let spotlight = completion?.app == SelectionService.spotlightID || SelectionService.isSpotlightOpen()
+            let spotlight = completion?.app.map(SelectionService.spotlightIDs.contains) ?? SelectionService.isSpotlightOpen()
             let guardSuggestion = spotlight || (completion?.length ?? 0) > 0
             if guardSuggestion {
                 poster.type("§")

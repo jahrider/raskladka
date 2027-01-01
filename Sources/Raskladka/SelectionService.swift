@@ -41,19 +41,22 @@ final class SelectionService {
         return terminals.contains(id)
     }
 
-    static let spotlightID = "com.apple.Spotlight"
+    /// Spotlight: на новых macOS это процесс com.apple.campo, на прежних — com.apple.Spotlight.
+    static let spotlightIDs: Set<String> = ["com.apple.campo", "com.apple.Spotlight"]
 
-    /// Открыта ли панель Spotlight. Она не делает программу «передней», поэтому смотрим на окна
-    /// (имя владельца доступно без разрешения на запись экрана).
+    /// Открыта ли панель Spotlight — на случай, когда поле не отвечает на запросы доступности.
+    /// Панель не делает программу «передней», поэтому смотрим, чьи окна на экране.
     static func isSpotlightOpen() -> Bool {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
         return list.contains { w in
-            guard w[kCGWindowOwnerName as String] as? String == "Spotlight",
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
                   let b = w[kCGWindowBounds as String] as? [String: Any],
-                  let width = b["Width"] as? Double, let height = b["Height"] as? Double else { return false }
-            return width > 300 && height > 40 // не значок в строке меню
+                  let width = b["Width"] as? Double, let height = b["Height"] as? Double,
+                  width > 300, height > 40, // не значок в строке меню
+                  let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return false }
+            return spotlightIDs.contains(id)
         }
     }
 
